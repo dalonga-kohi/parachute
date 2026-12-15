@@ -36,6 +36,13 @@ fn main() {
             core.after_start();
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Moved(pos) = event {
+                if window.label() == "main" {
+                    window::on_moved(window.app_handle(), *pos);
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::sign_in,

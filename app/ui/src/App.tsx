@@ -4,7 +4,8 @@ import { Rail } from "@/components/rail";
 import { CommandPanel } from "@/components/command-panel";
 import { SettingsPanel } from "@/components/settings-panel";
 import type { Activity } from "@/components/status-ring";
-import { api, errText, on, type AgentEvent, type AppState, type Layout, type Settings, type VoiceEvent } from "@/lib/api";
+import { api, errText, on, type AgentEvent, type AppState, type Dock, type Layout, type Settings, type VoiceEvent } from "@/lib/api";
+import { startWindowDrag } from "@/lib/window-drag";
 import { cn } from "@/lib/utils";
 
 export default function App() {
@@ -37,6 +38,7 @@ export default function App() {
     const subs = [
       on<AppState>("state", setState),
       on<Layout>("layout", setLayoutState),
+      on<Dock>("dock", (dock) => setState((s) => (s ? { ...s, dock } : s))),
       on<AgentEvent>("agent", (ev) => {
         switch (ev.type) {
           case "run_started":
@@ -125,15 +127,21 @@ export default function App() {
   const signedIn = state.ready;
   const panelOpen = layout !== "rail";
   const currentActivity: Activity = state.listening && activity === "idle" ? "listening" : activity;
+  const left = state.dock === "left";
 
   return (
     <TooltipProvider delayDuration={500}>
-      <div className="flex h-full w-full items-start justify-end gap-3 p-2">
+      <div
+        className={cn("flex h-full w-full items-start justify-end gap-3 p-2", left && "flex-row-reverse")}
+        onPointerDown={startWindowDrag}
+      >
         <div
           className={cn(
             "glass grain relative min-w-0 flex-1 overflow-hidden rounded-[28px] transition-[opacity,transform] duration-300 ease-out",
             layout === "settings" ? "h-full" : "max-h-full",
-            panelOpen ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-6 opacity-0",
+            panelOpen
+              ? "translate-x-0 opacity-100"
+              : cn("pointer-events-none opacity-0", left ? "-translate-x-6" : "translate-x-6"),
           )}
           aria-hidden={!panelOpen}
         >
@@ -174,6 +182,7 @@ export default function App() {
           onStop={() => call(() => api.stop())}
           settingsOpen={layout === "settings"}
           onSettings={() => setLayout(layout === "settings" ? "panel" : "settings")}
+          dock={state.dock}
         />
       </div>
     </TooltipProvider>

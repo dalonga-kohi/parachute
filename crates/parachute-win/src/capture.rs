@@ -290,23 +290,36 @@ impl ScreenSource for DxgiScreen {
 
     fn wait_change(&self, since_seq: u64, timeout: Duration) -> Result<Option<Arc<Frame>>> {
         let shared = self.shared();
-        let deadline = Instant::now() + timeout;
-        {
-            let mut s = shared.state.lock();
-            while s.seq <= since_seq {
-                if s.error.is_some() || shared.stopped() {
-                    return Ok(None);
-                }
-                if shared.cv.wait_until(&mut s, deadline).timed_out() {
-                    if s.seq <= since_seq {
-                        return Ok(None);
-                    }
-                    break;
-                }
-            }
+        if Self::wait_seq_on(&shared, since_seq, timeout).is_none() {
+            return Ok(None);
         }
         let seq = shared.current_seq();
         Self::read_frame(&shared, seq, FIRST_FRAME_TIMEOUT).map(Some)
+    }
+
+    fn current_seq(&self) -> Result<u64> {
+        Ok(self.shared().current_seq())
+    }
+
+    /// No readback: settling and `watch` only need to know *that* the screen changed.
+    fn wait_seq(&self, since_seq: u64, timeout: Duration) -> Result<Option<u64>> {
+        Ok(Self::wait_seq_on(&self.shared(), since_seq, timeout))
+    }
+}
+
+impl DxgiScreen {
+    fn wait_seq_on(shared: &Shared, since_seq: u64, timeout: Duration) -> Option<u64> {
+        let deadline = Instant::now() + timeout;
+        let mut s = shared.state.lock();
+        while s.seq <= since_seq {
+            if s.error.is_some() || shared.stopped() {
+                return None;
+            }
+            if shared.cv.wait_until(&mut s, deadline).timed_out() {
+                break;
+            }
+        }
+        (s.seq > since_seq).then_some(s.seq)
     }
 }
 
@@ -566,10 +579,16 @@ fn rotate_copy(src: &[u8], sw: usize, sh: usize, pitch: usize, rot: DXGI_MODE_RO
         (sw, sh, out)
     } else {
         let row = sw * 4;
-        let mut out = vec![0u8; row * sh];
-        for y in 0..sh {
-            out[y * row..(y + 1) * row].copy_from_slice(&src[y * pitch..y * pitch + row]);
-        }
+        // One copy, no zero-fill first (that would be a second full pass over up to 33 MB).
+        let out = if pitch == row {
+            src[..row * sh].to_vec()
+        } else {
+            let mut out = Vec::with_capacity(row * sh);
+            for y in 0..sh {
+                out.extend_from_slice(&src[y * pitch..y * pitch + row]);
+            }
+            out
+        };
         (sw, sh, out)
     }
 }

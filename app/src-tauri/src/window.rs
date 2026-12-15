@@ -1,7 +1,15 @@
 //! Main window placement, tray, capture exclusion, single instance.
+//!
+//! The window is a rail (always visible) plus a panel that opens beside it. The user can drag
+//! it anywhere; its position is kept as an *anchor*, the rail's centre, so opening or closing
+//! the panel never moves the rail. The panel opens on whichever side of the rail has more room.
 
 use crate::state::Core;
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{App, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
@@ -11,11 +19,104 @@ fn layout_size(layout: &str) -> (f64, f64) {
     match layout {
         "panel" => (468.0, 420.0),
         "settings" => (468.0, 640.0),
-        _ => (72.0, 420.0),
+        _ => (RAIL_WIDTH, 420.0),
     }
 }
 
 const EDGE_MARGIN: f64 = 12.0;
+/// Logical width of the rail column (rail + window padding); the rail is centred in it.
+const RAIL_WIDTH: f64 = 72.0;
+/// After the last move event, how long to wait before treating a drag as finished.
+const DRAG_SETTLE: Duration = Duration::from_millis(150);
+
+/// Which side of the window the rail sits on; the panel opens on the other side.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Dock {
+    Left,
+    #[default]
+    Right,
+}
+
+impl Dock {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Dock::Left => "left",
+            Dock::Right => "right",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+struct Anchor {
+    x: i32,
+    y: i32,
+}
+
+/// Window placement state (managed by Tauri).
+#[derive(Default)]
+pub struct Placement {
+    /// Rail centre in physical virtual-screen px, once the user has dragged the window.
+    anchor: Mutex<Option<Anchor>>,
+    dock: Mutex<Dock>,
+    /// Last position we set ourselves; move events reporting it are not user drags.
+    placed: Mutex<Option<(i32, i32)>>,
+    drag_gen: AtomicU64,
+}
+
+impl Placement {
+    fn path() -> std::path::PathBuf {
+        parachute_core::config::data_dir().join("window.json")
+    }
+    fn load() -> Self {
+        let anchor = std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        Self { anchor: Mutex::new(anchor), ..Default::default() }
+    }
+    fn save(&self) {
+        let Some(a) = *self.anchor.lock() else { return };
+        let path = Self::path();
+        let tmp = path.with_extension("json.tmp");
+        let ok = serde_json::to_vec(&a)
+            .map_err(anyhow::Error::from)
+            .and_then(|b| Ok(std::fs::write(&tmp, b)?))
+            .and_then(|_| Ok(std::fs::rename(&tmp, &path)?));
+        if let Err(e) = ok {
+            tracing::warn!("save window position: {e:#}");
+        }
+    }
+    pub fn dock(&self) -> Dock {
+        *self.dock.lock()
+    }
+}
+
+/// Rectangle in physical px: (x, y, w, h).
+type Area = (i32, i32, i32, i32);
+
+/// Where the window goes for a rail anchor, inside the work area `work`.
+/// Returns the window's top-left and which side the rail is on.
+fn place(anchor: (i32, i32), (pw, ph): (i32, i32), rail_w: i32, work: Area) -> ((i32, i32), Dock) {
+    let (wx, wy, ww, wh) = work;
+    let half = rail_w / 2;
+    // Keep the rail itself fully on screen.
+    let cx = anchor.0.clamp(wx + half, (wx + ww - half).max(wx + half));
+    let cy = anchor.1.clamp(wy + ph.min(wh) / 2, (wy + wh - ph.min(wh) / 2).max(wy));
+    let dock = if cx < wx + ww / 2 { Dock::Left } else { Dock::Right };
+    let x = match dock {
+        Dock::Right => cx + half - pw,
+        Dock::Left => cx - half,
+    };
+    let x = x.clamp(wx, (wx + ww - pw).max(wx));
+    let y = (cy - ph / 2).clamp(wy, (wy + wh - ph).max(wy));
+    ((x, y), dock)
+}
+
+/// Rail centre for a window at `pos` with size `size`, docked on `dock`.
+fn anchor_of(pos: (i32, i32), (w, h): (i32, i32), rail_w: i32, dock: Dock) -> (i32, i32) {
+    let cx = match dock {
+        Dock::Right => pos.0 + w - rail_w / 2,
+        Dock::Left => pos.0 + rail_w / 2,
+    };
+    (cx, pos.1 + h / 2)
+}
 
 fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window("main")
@@ -23,6 +124,7 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
 
 pub fn setup(app: &App) -> anyhow::Result<()> {
     let handle = app.handle();
+    app.manage(Placement::load());
     let win = main_window(handle).ok_or_else(|| anyhow::anyhow!("main window missing"))?;
     exclude_from_capture(&win);
     apply_layout(handle, "rail")?;
@@ -30,26 +132,111 @@ pub fn setup(app: &App) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Resize/reposition the window for a layout, keeping the rail at the right edge, vertically centered.
-pub fn apply_layout(app: &AppHandle, layout: &str) -> anyhow::Result<()> {
-    let win = main_window(app).ok_or_else(|| anyhow::anyhow!("main window missing"))?;
-    let monitor = win
+/// Work area of the monitor that contains `p`, with its scale factor.
+fn monitor_for(win: &WebviewWindow, p: Option<(i32, i32)>) -> anyhow::Result<(Area, f64)> {
+    let area = |m: &tauri::Monitor| {
+        let w = m.work_area();
+        (w.position.x, w.position.y, w.size.width as i32, w.size.height as i32)
+    };
+    if let Some((x, y)) = p {
+        for m in win.available_monitors()? {
+            let a = area(&m);
+            if x >= a.0 && y >= a.1 && x < a.0 + a.2 && y < a.1 + a.3 {
+                return Ok((a, m.scale_factor()));
+            }
+        }
+    }
+    let m = win
         .current_monitor()?
         .or(win.primary_monitor()?)
         .ok_or_else(|| anyhow::anyhow!("no monitor"))?;
-    let scale = monitor.scale_factor();
-    let work = monitor.work_area();
+    Ok((area(&m), m.scale_factor()))
+}
+
+/// Resize/reposition the window for a layout. The rail stays where the user put it (by default
+/// at the right edge of the work area, vertically centred); the panel opens toward the side
+/// with more room.
+pub fn apply_layout(app: &AppHandle, layout: &str) -> anyhow::Result<()> {
+    let win = main_window(app).ok_or_else(|| anyhow::anyhow!("main window missing"))?;
+    let placement = app.state::<Placement>();
+    let anchor = placement.anchor.lock().map(|a| (a.x, a.y));
+    let (work, scale) = monitor_for(&win, anchor)?;
     let (w, h) = layout_size(layout);
     let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
+    let rail_w = (RAIL_WIDTH * scale).round() as i32;
     let margin = (EDGE_MARGIN * scale).round() as i32;
-    let x = work.position.x + work.size.width as i32 - pw - margin;
-    let y = work.position.y + (work.size.height as i32 - ph) / 2;
+    let default_anchor = (work.0 + work.2 - margin - rail_w / 2, work.1 + work.3 / 2);
+    let ((x, y), dock) = place(anchor.unwrap_or(default_anchor), (pw, ph), rail_w, work);
+
+    *placement.placed.lock() = Some((x, y));
     win.set_size(PhysicalSize::new(pw as u32, ph as u32))?;
     win.set_position(PhysicalPosition::new(x, y))?;
+    let changed = {
+        let mut d = placement.dock.lock();
+        std::mem::replace(&mut *d, dock) != dock
+    };
+    if changed {
+        let _ = app.emit("dock", dock.as_str());
+    }
     if layout != "rail" {
         let _ = win.set_focus();
     }
     Ok(())
+}
+
+/// The window moved. If the user dragged it, remember the new rail position; once the drag
+/// has ended, re-apply the layout (clamps on screen, picks the panel side) and persist it.
+pub fn on_moved(app: &AppHandle, pos: PhysicalPosition<i32>) {
+    let placement = app.state::<Placement>();
+    if *placement.placed.lock() == Some((pos.x, pos.y)) {
+        return; // our own set_position
+    }
+    let Some(win) = main_window(app) else { return };
+    let (Ok(size), Ok(scale)) = (win.outer_size(), win.scale_factor()) else { return };
+    let rail_w = (RAIL_WIDTH * scale).round() as i32;
+    let (x, y) = anchor_of((pos.x, pos.y), (size.width as i32, size.height as i32), rail_w, placement.dock());
+    let anchor = Anchor { x, y };
+    {
+        let mut a = placement.anchor.lock();
+        if *a == Some(anchor) {
+            return;
+        }
+        *a = Some(anchor);
+    }
+    let generation = placement.drag_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            tokio::time::sleep(DRAG_SETTLE).await;
+            let placement = app.state::<Placement>();
+            if placement.drag_gen.load(Ordering::SeqCst) != generation {
+                return; // moved again; a newer task finishes the drag
+            }
+            if !mouse_button_down() {
+                break;
+            }
+        }
+        let layout = app.try_state::<Arc<Core>>().map(|c| c.layout.lock().clone()).unwrap_or_else(|| "rail".into());
+        let a = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Err(e) = apply_layout(&a, &layout) {
+                tracing::warn!("layout after drag: {e:#}");
+            }
+            a.state::<Placement>().save();
+        });
+    });
+}
+
+/// True while a mouse button is held (the user is still dragging).
+fn mouse_button_down() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+        (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RBUTTON.0 as i32) as u16 & 0x8000) != 0
+    }
+    #[cfg(not(windows))]
+    false
 }
 
 /// Show-and-open the panel, or hide when it is already open and focused.
@@ -166,4 +353,55 @@ pub fn acquire_single_instance() -> bool {
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WORK: Area = (0, 0, 1920, 1040);
+    const PANEL: (i32, i32) = (468, 420);
+    const RAIL: (i32, i32) = (72, 420);
+
+    #[test]
+    fn default_anchor_matches_the_old_right_edge_placement() {
+        let anchor = (1920 - 12 - 36, 520);
+        let ((x, y), dock) = place(anchor, RAIL, 72, WORK);
+        assert_eq!((x, y, dock), (1920 - 72 - 12, (1040 - 420) / 2, Dock::Right));
+        let ((x, _), _) = place(anchor, PANEL, 72, WORK);
+        assert_eq!(x, 1920 - 468 - 12);
+    }
+
+    #[test]
+    fn rail_stays_put_when_the_panel_opens() {
+        for anchor in [(300, 400), (1500, 700)] {
+            let ((rx, ry), d1) = place(anchor, RAIL, 72, WORK);
+            let ((px, py), d2) = place(anchor, PANEL, 72, WORK);
+            assert_eq!(d1, d2);
+            assert_eq!(anchor_of((rx, ry), RAIL, 72, d1), anchor_of((px, py), PANEL, 72, d2));
+        }
+    }
+
+    #[test]
+    fn panel_opens_toward_the_roomier_side() {
+        let ((x, _), dock) = place((100, 500), PANEL, 72, WORK);
+        assert_eq!(dock, Dock::Left);
+        assert_eq!(x, 100 - 36);
+        let (_, dock) = place((1800, 500), PANEL, 72, WORK);
+        assert_eq!(dock, Dock::Right);
+    }
+
+    #[test]
+    fn off_screen_anchor_is_clamped_into_the_work_area() {
+        let ((x, y), _) = place((5000, -300), PANEL, 72, WORK);
+        assert!(x >= 0 && x + 468 <= 1920 && y >= 0 && y + 420 <= 1040, "{x},{y}");
+        let ((x, y), _) = place((-50, 5000), RAIL, 72, (1920, 0, 1280, 1000));
+        assert!(x >= 1920 && y + 420 <= 1000, "{x},{y}");
+    }
+
+    #[test]
+    fn drag_round_trip() {
+        let ((x, y), dock) = place((1000, 500), PANEL, 72, WORK);
+        assert_eq!(anchor_of((x, y), PANEL, 72, dock), (1000, 500));
+    }
 }

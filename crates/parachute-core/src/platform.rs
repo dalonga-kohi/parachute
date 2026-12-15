@@ -19,22 +19,35 @@ pub trait ScreenSource: Send + Sync {
     /// Block until a frame with `seq > since_seq` exists or `timeout` elapses.
     fn wait_change(&self, since_seq: u64, timeout: Duration) -> Result<Option<Arc<Frame>>>;
 
+    /// Current change sequence number. Implementations with lazy readback should override this
+    /// so it never touches pixels; the default reads a frame.
+    fn current_seq(&self) -> Result<u64> {
+        Ok(self.latest()?.seq)
+    }
+
+    /// Like [`wait_change`](Self::wait_change) but returns only the new sequence number, so
+    /// implementations with lazy readback can skip copying pixels nobody will look at.
+    fn wait_seq(&self, since_seq: u64, timeout: Duration) -> Result<Option<u64>> {
+        Ok(self.wait_change(since_seq, timeout)?.map(|f| f.seq))
+    }
+
     /// Wait until the screen has been unchanged for `quiet` (or `max` elapsed) and return the newest frame.
     /// Used after actions so the model sees the settled UI, without fixed sleeps.
+    /// Settling only tracks sequence numbers; pixels are read back once, at the end.
     fn wait_settled(&self, quiet: Duration, max: Duration) -> Result<Arc<Frame>> {
+        let mut seq = self.current_seq()?;
         let deadline = Instant::now() + max;
-        let mut frame = self.latest()?;
         loop {
             let now = Instant::now();
             if now >= deadline {
-                return Ok(frame);
+                break;
             }
-            let wait = quiet.min(deadline - now);
-            match self.wait_change(frame.seq, wait)? {
-                Some(f) => frame = f,
-                None => return Ok(frame), // quiet for `quiet`
+            match self.wait_seq(seq, quiet.min(deadline - now))? {
+                Some(s) => seq = s,
+                None => break, // quiet for `quiet`
             }
         }
+        self.latest()
     }
 }
 

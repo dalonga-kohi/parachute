@@ -3,9 +3,9 @@
 //! One turn = one Responses request. The model answers with tool calls in the `computer`
 //! namespace; `act` carries a whole batch of input steps so several actions cost a single
 //! round trip. After acting we wait for the screen to settle (frame-change based, not fixed
-//! sleeps), capture + encode a screenshot and the UI-Automation element list in parallel, and
-//! send them back. On a WebSocket session the conversation continues with
-//! `previous_response_id` (only new items are sent); otherwise, and every
+//! sleeps, no pixel copies until it has settled), capture + encode a screenshot and the
+//! UI-Automation element list in parallel, and send them back. On a WebSocket session the
+//! conversation continues with `previous_response_id` (only new items are sent); otherwise, and every
 //! [`CHAIN_MAX_STEPS`] steps, the pruned history is replayed.
 
 mod context;
@@ -19,7 +19,7 @@ use crate::config::Settings;
 use crate::frame::{data_url, encode_for_model};
 use crate::openai::{ModelClient, ResponsesSession};
 use crate::platform::Platform;
-use crate::types::{AgentEvent, CursorState, Point, Rect, SnapshotOptions};
+use crate::types::{AgentEvent, CursorState, Frame, Point, Rect, SnapshotOptions, UiSnapshot};
 use crate::Result;
 use anyhow::{anyhow, bail};
 use context::{
@@ -44,6 +44,9 @@ const MAX_HISTORY_ITEMS: usize = 300;
 const STREAM_IDLE: Duration = Duration::from_secs(90);
 /// How long to wait for the automatic continuation after a steer.
 const CONTINUATION_WAIT: Duration = Duration::from_secs(10);
+
+/// A UI snapshot in flight, tagged with the screen sequence number it started at.
+type Snapshot = (u64, tokio::task::JoinHandle<Result<UiSnapshot>>);
 
 #[derive(Default)]
 struct Conversation {
@@ -311,7 +314,11 @@ impl Run<'_> {
 
     async fn drive(&mut self, task: &str) -> Result<(String, bool)> {
         let model_fut = self.agent.resolve_model();
-        let (model, obs) = tokio::join!(model_fut, self.observe(None));
+        // Open (or check) the model connection while the first screenshot is taken, so step 1
+        // doesn't pay the TLS + WebSocket handshake after observing. Errors surface (and are
+        // retried) in `model_turn`.
+        let warm = self.agent.session(self.settings.prefer_websocket);
+        let (model, obs, _) = tokio::join!(model_fut, self.observe(None), warm);
         let obs = obs?;
         {
             let detail = self.settings.image_detail.clone();
@@ -679,20 +686,79 @@ impl Run<'_> {
         }
     }
 
-    async fn observe(&self, note: Option<&str>) -> Result<Observation> {
+    fn start_snapshot(&self, seq: u64) -> Snapshot {
+        let ui = self.platform().ui.clone();
+        (seq, tokio::task::spawn_blocking(move || ui.snapshot(&SnapshotOptions::default())))
+    }
+
+    /// Wait for the screen to settle, then capture the screenshot and the UI element list.
+    ///
+    /// Settling only watches change sequence numbers (no pixel readback until the end). The
+    /// element snapshot is started a third of the way into each quiet window and tagged with
+    /// the sequence number it started at; it is used only if the screen did not change after
+    /// that, so the element ids always describe the UI in the screenshot. In the common case it
+    /// finishes inside the rest of the quiet window and costs no extra time.
+    async fn settle(&self) -> Result<(Arc<Frame>, Option<Snapshot>)> {
         let s = &self.settings;
         let screen = self.platform().screen.clone();
         let quiet = Duration::from_millis(s.settle_quiet_ms as u64);
-        let max = Duration::from_millis(s.settle_max_ms as u64);
-        let settle = tokio::task::spawn_blocking(move || screen.wait_settled(quiet, max));
-        let snap = s.include_ui_tree.then(|| {
-            let ui = self.platform().ui.clone();
-            tokio::task::spawn_blocking(move || ui.snapshot(&SnapshotOptions::default()))
-        });
-        let frame = settle.await.map_err(|e| anyhow!("capture task: {e}"))??;
+        let early = quiet / 3;
+        let deadline = Instant::now() + Duration::from_millis(s.settle_max_ms as u64);
+        let wait_seq = |since: u64, d: Duration| {
+            let screen = screen.clone();
+            async move {
+                tokio::task::spawn_blocking(move || screen.wait_seq(since, d))
+                    .await
+                    .map_err(|e| anyhow!("capture task: {e}"))?
+            }
+        };
+        let sc = screen.clone();
+        let mut seq = tokio::task::spawn_blocking(move || sc.current_seq())
+            .await
+            .map_err(|e| anyhow!("capture task: {e}"))??;
+        let mut snap: Option<Snapshot> = None;
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            if let Some(n) = wait_seq(seq, early.min(left)).await? {
+                seq = n;
+                continue;
+            }
+            let idle = snap.as_ref().is_none_or(|(tag, h)| *tag != seq && h.is_finished());
+            if s.include_ui_tree && idle {
+                snap = Some(self.start_snapshot(seq));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match wait_seq(seq, (quiet - early).min(left)).await? {
+                Some(n) => seq = n,
+                None => break, // quiet for `quiet`
+            }
+        }
+        let sc = screen.clone();
+        let frame = tokio::task::spawn_blocking(move || sc.latest())
+            .await
+            .map_err(|e| anyhow!("capture task: {e}"))??;
+        Ok((frame, snap))
+    }
+
+    async fn observe(&self, note: Option<&str>) -> Result<Observation> {
+        let s = &self.settings;
+        let (frame, speculative) = self.settle().await?;
         let (max_edge, quality) = (s.max_image_edge, s.jpeg_quality);
         let f = frame.clone();
         let enc = tokio::task::spawn_blocking(move || encode_for_model(&f, max_edge, quality));
+        let snap = match speculative {
+            Some((tag, h)) if tag == frame.seq => Some(h),
+            // Stale (the screen changed after it started) or never started: take a fresh one
+            // now, overlapping the encode.
+            _ if s.include_ui_tree => Some(self.start_snapshot(frame.seq).1),
+            _ => None,
+        };
         let snapshot = match snap {
             Some(h) => h.await.ok().and_then(|r| r.ok()),
             None => None,
@@ -861,10 +927,11 @@ impl Run<'_> {
         let since = self.obs.as_ref().map(|o| o.seq).unwrap_or(0);
         let screen = self.platform().screen.clone();
         let timeout = Duration::from_secs_f64(secs);
-        let wait = tokio::task::spawn_blocking(move || screen.wait_change(since, timeout));
+        // Sequence numbers only: the observation below reads the pixels once, after settling.
+        let wait = tokio::task::spawn_blocking(move || screen.wait_seq(since, timeout));
         let mut cancel = self.cancel.clone();
         let changed = tokio::select! {
-            r = wait => r.map_err(|e| anyhow!("watch task: {e}"))?.map(|f| f.is_some()).unwrap_or(false),
+            r = wait => r.map_err(|e| anyhow!("watch task: {e}"))?.map(|s| s.is_some()).unwrap_or(false),
             _ = cancel.changed() => return Err(Cancelled.into()),
         };
         let note = if changed { "Screen changed." } else { "No change." };
@@ -877,5 +944,166 @@ impl Run<'_> {
         // It must follow the function_call_output in history; `drive` appends it after outputs.
         self.deferred.push(msg);
         Ok(ToolResult::text(note))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::AuthManager;
+    use crate::platform::{null, ScreenSource, UiAutomation};
+    use crate::types::{MonitorInfo, WindowInfo};
+    use std::sync::atomic::AtomicUsize;
+
+    /// A screen that changes every `every` until `busy_for` has passed, then stays still.
+    /// Counts pixel readbacks (`latest` / `wait_change`).
+    struct ScriptedScreen {
+        start: Instant,
+        every: Duration,
+        busy_for: Duration,
+        readbacks: AtomicUsize,
+    }
+
+    impl ScriptedScreen {
+        fn new(every_ms: u64, busy_ms: u64) -> Arc<Self> {
+            Arc::new(Self {
+                start: Instant::now(),
+                every: Duration::from_millis(every_ms),
+                busy_for: Duration::from_millis(busy_ms),
+                readbacks: AtomicUsize::new(0),
+            })
+        }
+        fn seq_now(&self) -> u64 {
+            let t = self.start.elapsed().min(self.busy_for);
+            1 + (t.as_nanos() / self.every.as_nanos()) as u64
+        }
+        fn frame(&self) -> Arc<Frame> {
+            let mut f = (*null::NullScreen::new(64, 48).latest().unwrap()).clone();
+            f.seq = self.seq_now();
+            Arc::new(f)
+        }
+    }
+
+    impl ScreenSource for ScriptedScreen {
+        fn monitors(&self) -> Vec<MonitorInfo> {
+            vec![]
+        }
+        fn set_monitor(&self, _: usize) -> Result<()> {
+            Ok(())
+        }
+        fn latest(&self) -> Result<Arc<Frame>> {
+            self.readbacks.fetch_add(1, Ordering::SeqCst);
+            Ok(self.frame())
+        }
+        fn wait_change(&self, since: u64, timeout: Duration) -> Result<Option<Arc<Frame>>> {
+            Ok(self.wait_seq(since, timeout)?.map(|_| {
+                self.readbacks.fetch_add(1, Ordering::SeqCst);
+                self.frame()
+            }))
+        }
+        fn current_seq(&self) -> Result<u64> {
+            Ok(self.seq_now())
+        }
+        fn wait_seq(&self, since: u64, timeout: Duration) -> Result<Option<u64>> {
+            let deadline = Instant::now() + timeout;
+            loop {
+                let s = self.seq_now();
+                if s > since {
+                    return Ok(Some(s));
+                }
+                if Instant::now() >= deadline {
+                    return Ok(None);
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+
+    /// Records the screen sequence number each snapshot started at, in the window title.
+    struct TaggingUi(Arc<ScriptedScreen>);
+    impl UiAutomation for TaggingUi {
+        fn snapshot(&self, _: &SnapshotOptions) -> Result<UiSnapshot> {
+            let seq = self.0.seq_now();
+            std::thread::sleep(Duration::from_millis(15));
+            Ok(UiSnapshot {
+                window: Some(WindowInfo {
+                    hwnd: 1,
+                    title: format!("seq={seq}"),
+                    process: "test".into(),
+                    rect: Rect::new(0, 0, 64, 48),
+                    minimized: false,
+                    foreground: true,
+                }),
+                ..Default::default()
+            })
+        }
+        fn windows(&self) -> Result<Vec<WindowInfo>> {
+            Ok(vec![])
+        }
+    }
+
+    async fn observe_with(screen: Arc<ScriptedScreen>, quiet_ms: u32, max_ms: u32) -> (Observation, Duration) {
+        let mut platform = null::platform();
+        platform.screen = screen.clone();
+        platform.ui = Arc::new(TaggingUi(screen));
+        let dir = std::env::temp_dir().join(format!("parachute-agent-{}", uuid::Uuid::new_v4()));
+        let auth = AuthManager::new(dir.clone(), platform.secrets.clone()).unwrap();
+        let settings = Settings { settle_quiet_ms: quiet_ms, settle_max_ms: max_ms, ..Default::default() };
+        let agent = Agent::new(platform, ModelClient::new(auth, false), settings.clone());
+        let (events, _rx) = mpsc::unbounded_channel();
+        let mut steer_rx = agent.steer_rx.lock().await;
+        let run = Run {
+            agent: agent.clone(),
+            events,
+            steer_rx: &mut steer_rx,
+            cancel: agent.cancel_tx.subscribe(),
+            settings,
+            obs: None,
+            cursor: None,
+            pending_steers: Vec::new(),
+            deferred: Vec::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            step: 0,
+        };
+        let t = Instant::now();
+        let obs = run.observe(None).await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        (obs, t.elapsed())
+    }
+
+    #[tokio::test]
+    async fn settle_reads_pixels_once_and_elements_match_the_screenshot() {
+        // An animation: a change every 10 ms for 120 ms, then still.
+        let screen = ScriptedScreen::new(10, 120);
+        let (obs, took) = observe_with(screen.clone(), 60, 1500).await;
+        let final_seq = screen.seq_now();
+        assert_eq!(obs.seq, final_seq, "observed the settled frame");
+        // Previously every intermediate frame was read back (~13 full-screen copies here).
+        assert_eq!(screen.readbacks.load(Ordering::SeqCst), 1);
+        // The element list was taken after the last change, not while the UI was animating.
+        assert!(obs.text.contains(&format!("seq={final_seq}")), "{}", obs.text);
+        // Snapshot overlapped the quiet window: ~120 ms busy + 60 ms quiet, no extra 15 ms after.
+        assert!(took < Duration::from_millis(120 + 60 + 15 + 40), "{took:?}");
+    }
+
+    #[tokio::test]
+    async fn settle_gives_up_at_the_deadline_on_a_constantly_changing_screen() {
+        let screen = ScriptedScreen::new(5, 60_000);
+        let (obs, took) = observe_with(screen.clone(), 60, 150).await;
+        assert!(took >= Duration::from_millis(150) && took < Duration::from_millis(300), "{took:?}");
+        assert_eq!(screen.readbacks.load(Ordering::SeqCst), 1);
+        // A fresh snapshot is taken after the deadline (the screen never went quiet).
+        let tag: u64 = obs.text.split("seq=").nth(1).unwrap().split('"').next().unwrap().parse().unwrap();
+        assert!(tag >= obs.seq, "{}", obs.text);
+    }
+
+    #[tokio::test]
+    async fn still_screen_settles_after_one_quiet_window() {
+        let screen = ScriptedScreen::new(10, 0);
+        let (obs, took) = observe_with(screen.clone(), 60, 1500).await;
+        assert!(took < Duration::from_millis(60 + 40), "{took:?}");
+        assert_eq!(screen.readbacks.load(Ordering::SeqCst), 1);
+        assert!(obs.text.contains("seq=1"), "{}", obs.text);
     }
 }

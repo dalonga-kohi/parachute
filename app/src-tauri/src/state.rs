@@ -10,7 +10,7 @@ use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 /// Snapshot sent to the UI.
 #[derive(Serialize, Clone)]
@@ -27,6 +27,8 @@ pub struct UiState {
     pub signing_in: bool,
     /// One quiet line (startup or configuration problem), if any.
     pub notice: Option<String>,
+    /// Side of the window the rail is on ("left" | "right"); the panel opens on the other.
+    pub dock: &'static str,
 }
 
 pub struct Core {
@@ -119,6 +121,11 @@ impl Core {
             listening: self.platform.voice.is_listening(),
             signing_in: self.signing_in.load(Ordering::SeqCst),
             notice: self.notice.lock().clone(),
+            dock: self
+                .app
+                .try_state::<crate::window::Placement>()
+                .map(|p| p.dock().as_str())
+                .unwrap_or("right"),
             settings,
         }
     }

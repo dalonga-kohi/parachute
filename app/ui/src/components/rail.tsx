@@ -4,6 +4,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Glyph } from "./glyph";
 import { StatusRing, type Activity } from "./status-ring";
 import { cn } from "@/lib/utils";
+import type { Dock } from "@/lib/api";
 
 interface RailProps {
   activity: Activity;
@@ -15,13 +16,15 @@ interface RailProps {
   onStop: () => void;
   onSettings: () => void;
   settingsOpen: boolean;
+  dock: Dock;
 }
 
-function Tip({ label, children }: { label: string; children: React.ReactNode }) {
+function Tip({ label, dock, children }: { label: string; dock: Dock; children: React.ReactNode }) {
   return (
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side="left">{label}</TooltipContent>
+      {/* Toward the screen centre, away from the edge the rail sits on. */}
+      <TooltipContent side={dock === "left" ? "right" : "left"}>{label}</TooltipContent>
     </Tooltip>
   );
 }
@@ -31,7 +34,7 @@ export function Rail(p: RailProps) {
   return (
     <div className="flex h-full shrink-0 flex-col items-center gap-2">
       <div className="drag relative flex w-14 flex-1 flex-col items-center gap-3 rounded-full bg-rail py-3 shadow-[0_20px_50px_-15px_rgba(0,0,0,0.7)]">
-        <Tip label="Parachute">
+        <Tip dock={p.dock} label="Parachute">
           <Button variant="rail" size="icon" onClick={p.onGlyph} aria-label="Open Parachute" className="size-10 [&_svg]:size-6">
             <Glyph />
           </Button>
@@ -39,7 +42,7 @@ export function Rail(p: RailProps) {
 
         <div className="h-px w-6 bg-white/10" />
 
-        <Tip label={p.listening ? "Stop listening" : "Talk"}>
+        <Tip dock={p.dock} label={p.listening ? "Stop listening" : "Talk"}>
           <Button
             variant="rail"
             size="icon"
@@ -63,7 +66,7 @@ export function Rail(p: RailProps) {
           )}
         >
           <div className="overflow-hidden">
-            <Tip label="Stop">
+            <Tip dock={p.dock} label="Stop">
               <Button variant="rail" size="icon" onClick={p.onStop} aria-label="Stop" tabIndex={p.running ? 0 : -1}>
                 <Square strokeWidth={1.5} className="fill-current" />
               </Button>
@@ -72,7 +75,7 @@ export function Rail(p: RailProps) {
         </div>
       </div>
 
-      <Tip label="Settings">
+      <Tip dock={p.dock} label="Settings">
         <Button
           variant="rail"
           size="icon"

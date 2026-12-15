@@ -50,7 +50,11 @@ export interface AppState {
   listening: boolean;
   signing_in: boolean;
   notice: string | null;
+  dock: Dock;
 }
+
+/** Side of the window the rail is on; the panel opens on the other side. */
+export type Dock = "left" | "right";
 
 export type AgentEvent =
   | { type: "run_started"; task: string }

@@ -8,7 +8,7 @@ For personal use.
 
 OpenAI's Skydive streams live video and audio of your desktop to the model through infrastructure that outside apps can't use. Parachute instead uses the official *Sign in with ChatGPT* route for open-source apps, which accepts **text and images only** (no audio, no video, no hosted computer-use tool). Parachute gets close to Skydive's speed with these choices:
 
-- **Continuous local capture.** DXGI Desktop Duplication runs at the display refresh rate. A frame goes to the model only when the screen has changed and settled. There are no fixed sleeps and no capture latency.
+- **Continuous local capture.** DXGI Desktop Duplication runs at the display refresh rate. A frame goes to the model only when the screen has changed and settled. There are no fixed sleeps, and while the screen settles only change counters are watched: pixels are copied off the GPU once, for the frame that is sent.
 - **UI Automation.** Each observation includes the window's real controls (buttons, fields, links) with ids. The model can act on a control directly, with no pixel guessing and no mouse movement.
 - **Batched actions.** One model call can click, type and press keys in sequence.
 - **One persistent WebSocket** to the Responses API, with incremental turns and mid-turn steering, so you can redirect the model while it works.
@@ -35,6 +35,8 @@ Click the parachute icon, then **Continue with ChatGPT**, and approve in your br
 | Ctrl+Alt+V (hold) | Push to talk |
 | Ctrl+Alt+Q | Stop everything |
 | Esc | Close the panel |
+
+Drag the rail (or any empty part of the panel) to move Parachute anywhere on screen. It remembers the spot, and the panel opens toward whichever side has more room.
 
 Type or say a task. While the agent works, anything you send is added as guidance to the running task. You can change the shortcuts, model, voice options and screenshot detail in Settings (the gear icon).
 
