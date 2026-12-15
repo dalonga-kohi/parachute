@@ -16,7 +16,7 @@ pub fn tool_schema() -> Value {
         "type": "object",
         "properties": {
             "do": {"type": "string", "enum": [
-                "click", "click_element", "move", "drag", "scroll", "type", "set_value",
+                "click", "click_element", "move", "hover", "drag", "scroll", "type", "set_value",
                 "key", "focus_element", "focus_window", "launch", "wait"
             ]},
             "x": xy, "y": xy,
@@ -243,6 +243,14 @@ pub fn plan_step(
             p.action = Some(Action::MoveMouse { to });
             p.cursor = Some((to, CursorState::Moving));
             p.caption = "Moving";
+        }
+        "hover" => {
+            let (x, y) = (num(step, "x")?, num(step, "y")?);
+            let to = map.to_screen(x, y);
+            p.summary = format!("hover {x:.0},{y:.0}");
+            p.action = Some(Action::Hover { at: to });
+            p.cursor = Some((to, CursorState::Moving));
+            p.caption = "Hovering";
         }
         "drag" => {
             let pts = step

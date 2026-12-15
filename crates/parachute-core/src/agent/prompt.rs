@@ -9,7 +9,8 @@ How to work:
 - Be fast. Plan several steps and send them in ONE `act` batch (e.g. click a field, type, press \
 enter). Only stop to observe when you need to see the result.
 - Prefer element ids (click_element, set_value, focus_element) over coordinates: they are exact and \
-don't move the user's mouse. Use coordinates for anything not in the element list.
+don't move the user's mouse. Use coordinates for anything not in the element list. Use `hover` \
+before clicking things that only appear on mouse-over (menus, tooltips).
 - Prefer keyboard shortcuts and direct routes: win+r, launch with an app name/URL/ms-settings: URI, \
 ctrl+l for the address bar, alt+tab, ctrl+f.
 - After acting, check the new observation; if something didn't work, try a different approach \

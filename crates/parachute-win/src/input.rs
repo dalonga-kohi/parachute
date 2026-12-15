@@ -182,6 +182,10 @@ impl InputDriver for WinInput {
                     Ok(format!("agent cursor at ({},{})", to.x, to.y))
                 }
             }
+            Action::Hover { at } => {
+                *self.agent_pos.lock() = Some(*at);
+                send(&[mouse_move_abs(*at)]).map(|_| format!("hovering at ({},{})", at.x, at.y))
+            }
             Action::Click { at, button, count } => self.click(*at, *button, *count),
             Action::Drag { path, button } => self.drag(path, *button),
             Action::Scroll { at, dx, dy } => self.scroll(*at, *dx, *dy),

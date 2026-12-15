@@ -64,6 +64,9 @@ pub enum MouseButton {
 pub enum Action {
     /// Move the pointer (glides the agent cursor; may or may not move the real cursor, see `CursorMode`).
     MoveMouse { to: Point },
+    /// Park the user's real cursor at a point and leave it there (opens hover menus/tooltips
+    /// even in `CursorMode::Restore`).
+    Hover { at: Point },
     /// Click at a point (or the current agent-cursor position when `at` is None). `count` 1..=3.
     Click { at: Option<Point>, button: MouseButton, count: u8 },
     /// Press at path[0], move through the points, release at the last one.

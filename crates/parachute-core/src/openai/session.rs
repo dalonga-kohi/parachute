@@ -179,14 +179,24 @@ impl ResponsesSession {
     /// Next server event of the current response (raw JSON object with "type").
     /// Returns None after `response.completed` / `response.failed` / `response.incomplete` / `error`
     /// has been yielded, or when the connection closed.
+    ///
+    /// The end of a response is reported (None) exactly once. A later call reads on: on a WebSocket the
+    /// server can start a follow-up response by itself (a steered continuation), and its events arrive
+    /// on the same socket without a new `create`.
     pub async fn next_event(&self) -> Option<Result<Value>> {
-        if self.done.load(Ordering::SeqCst) {
+        if self.done.swap(false, Ordering::SeqCst) {
             return None;
+        }
+        if !self.is_alive() && self.is_websocket() {
+            // Report what is buffered, then end.
+            let mut rx = self.rx.lock().await;
+            return match rx.try_recv() {
+                Ok(Ok(ev)) => Some(Ok(ev)),
+                Ok(Err(e)) => Some(Err(e)),
+                Err(_) => None,
+            };
         }
         let mut rx = self.rx.lock().await;
-        if self.done.load(Ordering::SeqCst) {
-            return None;
-        }
         match rx.recv().await {
             Some(Ok(ev)) => {
                 if is_terminal(&ev) {
