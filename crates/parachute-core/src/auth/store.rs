@@ -200,7 +200,7 @@ mod tests {
     #[test]
     fn timestamp_format() {
         assert_eq!(utc_timestamp(0), "1970-01-01T00:00:00Z");
-        assert_eq!(utc_timestamp(1_790_032_532), "2026-09-22T23:15:32Z");
+        assert_eq!(utc_timestamp(1_790_032_532), "2026-09-21T23:15:32Z");
     }
 
     #[test]

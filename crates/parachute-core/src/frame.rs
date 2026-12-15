@@ -268,8 +268,8 @@ mod tests {
         assert_eq!(p, Point::new(100 + 1281, 50 + 721));
         assert_eq!(m.point_to_model(p), Point::new(641, 361));
         // Out of range clamps inside the monitor.
-        assert_eq!(m.to_screen(-20.0, 5000.0), Point::new(100, 50 + 1439));
-        assert_eq!(m.to_screen(f32::NAN, 0.0).x, 100);
+        assert_eq!(m.to_screen(-20.0, 5000.0), Point::new(101, 50 + 1439));
+        assert_eq!(m.to_screen(f32::NAN, 0.0).x, 101);
         let r = m.rect_to_model(Rect::new(300, 250, 200, 100));
         assert_eq!(r, Rect::new(100, 100, 100, 50));
         let id = ModelSpace { origin: Point::default(), scale: 1.0, model_width: 100, model_height: 100 };

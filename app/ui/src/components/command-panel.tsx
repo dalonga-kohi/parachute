@@ -37,7 +37,7 @@ export function CommandPanel(p: Props) {
 
   if (!p.signedIn) {
     return (
-      <div className="flex h-full flex-col items-center justify-center gap-6 px-8 text-center">
+      <div className="flex flex-col items-center justify-center gap-6 px-8 py-10 text-center">
         <Glyph className="size-10 text-white/90" />
         {p.signingIn ? (
           <div className="flex flex-col items-center gap-3">
@@ -64,7 +64,7 @@ export function CommandPanel(p: Props) {
   };
 
   return (
-    <div className="flex h-full flex-col gap-4 p-4">
+    <div className="flex flex-col gap-3 p-3">
       <div className="flex items-end gap-2 rounded-[22px] bg-white/6 py-2 pl-4 pr-2 focus-within:bg-white/9 transition-colors">
         <Textarea
           ref={ref}
@@ -92,7 +92,8 @@ export function CommandPanel(p: Props) {
         </Button>
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col justify-end gap-1.5 px-1" aria-live="polite">
+      {(p.previous || p.narration || (p.running && p.detail) || p.error) && (
+      <div className="flex flex-col gap-1.5 px-3 pb-1" aria-live="polite">
         {p.previous && <p className="line-clamp-1 text-[13px] text-white/25 transition-opacity">{p.previous}</p>}
         {p.narration && <p className="line-clamp-3 text-[14px] leading-5 text-white/90">{p.narration}</p>}
         {p.running && p.detail && (
@@ -103,6 +104,7 @@ export function CommandPanel(p: Props) {
         )}
         {p.error && <p className={cn("line-clamp-2 text-xs text-destructive/80")}>{p.error}</p>}
       </div>
+      )}
     </div>
   );
 }

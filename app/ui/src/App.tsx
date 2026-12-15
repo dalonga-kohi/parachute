@@ -128,10 +128,11 @@ export default function App() {
 
   return (
     <TooltipProvider delayDuration={500}>
-      <div className="flex h-full w-full items-stretch justify-end gap-3 p-2">
+      <div className="flex h-full w-full items-start justify-end gap-3 p-2">
         <div
           className={cn(
             "glass grain relative min-w-0 flex-1 overflow-hidden rounded-[28px] transition-[opacity,transform] duration-300 ease-out",
+            layout === "settings" ? "h-full" : "max-h-full",
             panelOpen ? "translate-x-0 opacity-100" : "pointer-events-none translate-x-6 opacity-0",
           )}
           aria-hidden={!panelOpen}
@@ -171,6 +172,7 @@ export default function App() {
           onGlyph={() => setLayout(panelOpen ? "rail" : "panel")}
           onMic={() => call(() => (state.listening ? api.voiceStop() : api.voiceStart()))}
           onStop={() => call(() => api.stop())}
+          settingsOpen={layout === "settings"}
           onSettings={() => setLayout(layout === "settings" ? "panel" : "settings")}
         />
       </div>

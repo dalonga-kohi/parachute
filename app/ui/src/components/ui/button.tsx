@@ -11,7 +11,7 @@ const buttonVariants = cva(
         primary: "bg-primary text-primary-foreground hover:bg-white/85",
         ghost: "text-foreground/80 hover:bg-white/10 hover:text-foreground",
         glass: "bg-white/6 text-foreground hover:bg-white/12 border border-white/8",
-        rail: "bg-black text-white/85 hover:bg-white/12 hover:text-white",
+        rail: "bg-black text-white/85 hover:bg-neutral-800 hover:text-white",
         danger: "bg-destructive/15 text-destructive hover:bg-destructive/25",
       },
       size: {

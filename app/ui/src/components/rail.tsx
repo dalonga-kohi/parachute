@@ -14,6 +14,7 @@ interface RailProps {
   onMic: () => void;
   onStop: () => void;
   onSettings: () => void;
+  settingsOpen: boolean;
 }
 
 function Tip({ label, children }: { label: string; children: React.ReactNode }) {
@@ -28,7 +29,7 @@ function Tip({ label, children }: { label: string; children: React.ReactNode }) 
 /** The black rail: pill body plus a detached circle for settings. */
 export function Rail(p: RailProps) {
   return (
-    <div className="flex h-full flex-col items-center gap-2">
+    <div className="flex h-full shrink-0 flex-col items-center gap-2">
       <div className="drag relative flex w-14 flex-1 flex-col items-center gap-3 rounded-full bg-rail py-3 shadow-[0_20px_50px_-15px_rgba(0,0,0,0.7)]">
         <Tip label="Parachute">
           <Button variant="rail" size="icon" onClick={p.onGlyph} aria-label="Open Parachute" className="size-10 [&_svg]:size-6">
@@ -77,7 +78,11 @@ export function Rail(p: RailProps) {
           size="icon"
           onClick={p.onSettings}
           aria-label="Settings"
-          className="size-12 shadow-[0_12px_30px_-10px_rgba(0,0,0,0.7)] [&_svg]:size-5"
+          aria-pressed={p.settingsOpen}
+          className={cn(
+            "size-12 shadow-[0_12px_30px_-10px_rgba(0,0,0,0.7)] [&_svg]:size-5",
+            p.settingsOpen && "bg-white text-black hover:bg-white/90 hover:text-black",
+          )}
         >
           <Settings2 strokeWidth={1.5} />
         </Button>
