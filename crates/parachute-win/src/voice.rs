@@ -24,7 +24,7 @@ use windows::Media::Playback::{MediaPlayer, MediaPlayerAudioCategory};
 use windows::Media::SpeechRecognition::{
     SpeechContinuousRecognitionCompletedEventArgs, SpeechContinuousRecognitionResultGeneratedEventArgs,
     SpeechContinuousRecognitionSession, SpeechRecognitionConfidence, SpeechRecognitionHypothesisGeneratedEventArgs,
-    SpeechRecognitionResultStatus, SpeechRecognitionScenario, SpeechRecognitionTopicConstraint, SpeechRecognizer,
+    ISpeechRecognitionConstraint, SpeechRecognitionResultStatus, SpeechRecognitionScenario, SpeechRecognitionTopicConstraint, SpeechRecognizer,
 };
 use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceInformation};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
@@ -181,7 +181,7 @@ fn build_recognizer(lang: &str, with_dictation: bool) -> windows::core::Result<S
     };
     if with_dictation {
         let constraint = SpeechRecognitionTopicConstraint::Create(SpeechRecognitionScenario::Dictation, &HSTRING::from("dictation"))?;
-        recognizer.Constraints()?.Append(&constraint.cast()?)?;
+        recognizer.Constraints()?.Append(&constraint.cast::<ISpeechRecognitionConstraint>()?)?;
     }
     // Finalize utterances quickly; never give up waiting for the user to start speaking.
     let timeouts = recognizer.Timeouts()?;

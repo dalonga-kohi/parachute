@@ -182,18 +182,18 @@ impl Agent {
         let mut guard = self.session.lock().await;
         let stale = self.session_stale.swap(false, Ordering::SeqCst);
         if !stale {
-            if let Some((gen, s)) = guard.as_ref() {
+            if let Some((generation, s)) = guard.as_ref() {
                 if s.is_alive() {
-                    return Ok((*gen, s.clone()));
+                    return Ok((*generation, s.clone()));
                 }
             }
         }
         *guard = None;
         let client = self.client.read().clone();
         let s = Arc::new(client.connect(prefer_ws).await?);
-        let gen = self.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
-        *guard = Some((gen, s.clone()));
-        Ok((gen, s))
+        let generation = self.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *guard = Some((generation, s.clone()));
+        Ok((generation, s))
     }
 
     async fn drop_session(&self) {
@@ -463,14 +463,14 @@ impl Run<'_> {
 
     async fn model_turn(&mut self, model: &str) -> Result<Turn> {
         self.emit(AgentEvent::Status { text: "Thinking…".into() });
-        let (gen, sess) = self.agent.session(self.settings.prefer_websocket).await?;
+        let (generation, sess) = self.agent.session(self.settings.prefer_websocket).await?;
         let ws = sess.is_websocket();
 
         let (input, prev) = {
             let mut conv = self.agent.conv.lock();
             let chain = ws
                 && sess.is_alive()
-                && conv.session_gen == gen
+                && conv.session_gen == generation
                 && conv.last_response_id.is_some()
                 && conv.chain_steps < CHAIN_MAX_STEPS
                 && conv.sent_upto <= conv.history.len();
@@ -502,7 +502,7 @@ impl Run<'_> {
         {
             let mut conv = self.agent.conv.lock();
             conv.sent_upto = conv.history.len();
-            conv.session_gen = gen;
+            conv.session_gen = generation;
         }
 
         let mut current_id: Option<String> = None;
@@ -713,8 +713,6 @@ impl Run<'_> {
             map: enc.map,
             elements,
             seq: frame.seq,
-            bytes: enc.jpeg.len(),
-            element_count: count,
         })
     }
 

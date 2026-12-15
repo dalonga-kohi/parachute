@@ -18,8 +18,6 @@ pub struct Observation {
     /// Element id → screen-space rect (for cursor animation and validation).
     pub elements: HashMap<String, Rect>,
     pub seq: u64,
-    pub bytes: usize,
-    pub element_count: usize,
 }
 
 fn quote(s: &str, max: usize) -> String {

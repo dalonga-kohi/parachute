@@ -258,7 +258,7 @@ impl TextCache {
                     OUT_DEFAULT_PRECIS,
                     CLIP_DEFAULT_PRECIS,
                     ANTIALIASED_QUALITY,
-                    (DEFAULT_PITCH.0 as u32 | FF_SWISS.0 as u32),
+                    DEFAULT_PITCH.0 as u32 | FF_SWISS.0 as u32,
                     face,
                 )
             };
