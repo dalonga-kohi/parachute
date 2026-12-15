@@ -1,0 +1,46 @@
+[package]
+name = "parachute-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Windows platform layer for Parachute: DXGI capture, SendInput, UI Automation, overlay, speech, DPAPI."
+
+[dependencies]
+parachute-core.workspace = true
+anyhow.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tiny-skia.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Memory",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Media_Core",
+  "Media_Playback",
+  "Media_SpeechRecognition",
+  "Media_SpeechSynthesis",
+  "Storage_Streams",
+] }
