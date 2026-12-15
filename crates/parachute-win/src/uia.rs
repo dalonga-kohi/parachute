@@ -167,6 +167,7 @@ impl UiaWorker {
     }
 
     /// Screen rect of an element from the last snapshot.
+    #[allow(dead_code)]
     pub fn element_rect(&self, id: &str) -> Option<Rect> {
         self.centers.lock().get(id).copied()
     }
@@ -292,7 +293,7 @@ impl Var {
         (self.vt() == VT_I4.0).then(|| unsafe { self.0.Anonymous.Anonymous.Anonymous.lVal })
     }
     fn as_string(&self) -> Option<String> {
-        (self.vt() == VT_BSTR.0).then(|| unsafe { self.0.Anonymous.Anonymous.Anonymous.bstrVal.to_string() })
+        (self.vt() == VT_BSTR.0).then(|| unsafe { String::from_utf16_lossy(&self.0.Anonymous.Anonymous.Anonymous.bstrVal) })
     }
 }
 
@@ -371,7 +372,7 @@ fn snapshot_in(ctx: &mut Ctx, target: Option<(HWND, WindowInfo)>, opts: &Snapsho
     let Some((hwnd, info)) = target else {
         return Ok((UiSnapshot { elapsed_ms: started.elapsed().as_millis() as u32, ..Default::default() }, HashMap::new()));
     };
-    let clip = opts.clip.or(Some(info.rect)).unwrap();
+    let clip = opts.clip.unwrap_or(info.rect);
     let mut snap = UiSnapshot { window: Some(info), ..Default::default() };
     let mut rects = HashMap::new();
     unsafe {
@@ -391,7 +392,7 @@ fn snapshot_in(ctx: &mut Ctx, target: Option<(HWND, WindowInfo)>, opts: &Snapsho
                 continue;
             }
             let role = el.CachedControlType().map(role_name).unwrap_or("element");
-            let name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
+            let name = el.CachedName().map(|b| String::from_utf16_lossy(&b)).unwrap_or_default();
             let name = name.trim().chars().take(160).collect::<String>();
 
             let mut patterns = Vec::new();

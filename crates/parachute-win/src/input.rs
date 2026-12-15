@@ -382,7 +382,7 @@ fn type_text(text: &str) -> Result<()> {
             }
         }
         count += 1;
-        if count % TYPE_CHUNK == 0 {
+        if count.is_multiple_of(TYPE_CHUNK) {
             flush(&mut batch)?;
         }
     }
