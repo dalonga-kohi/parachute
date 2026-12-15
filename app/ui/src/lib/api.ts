@@ -1,0 +1,104 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export type CursorMode = "restore" | "follow";
+
+export interface Settings {
+  model: string;
+  reasoning_effort: string;
+  service_tier: string;
+  max_image_edge: number;
+  jpeg_quality: number;
+  image_detail: string;
+  include_ui_tree: boolean;
+  settle_quiet_ms: number;
+  settle_max_ms: number;
+  max_steps: number;
+  monitor: number;
+  cursor_mode: CursorMode;
+  voice_replies: boolean;
+  always_listening: boolean;
+  speech_language: string;
+  hotkey_toggle_window: string;
+  hotkey_push_to_talk: string;
+  hotkey_stop: string;
+  use_api_key: boolean;
+  prefer_websocket: boolean;
+}
+
+export interface Account {
+  client_id: string;
+  email: string;
+  subject: string;
+  plan_usage: boolean;
+  active: boolean;
+}
+
+export interface ModelInfo {
+  slug: string;
+  display_name: string;
+}
+
+export interface AppState {
+  account: Account | null;
+  has_api_key: boolean;
+  ready: boolean;
+  models: ModelInfo[];
+  model: string;
+  settings: Settings;
+  running: boolean;
+  listening: boolean;
+  signing_in: boolean;
+  notice: string | null;
+}
+
+export type AgentEvent =
+  | { type: "run_started"; task: string }
+  | { type: "status"; text: string }
+  | { type: "assistant_delta"; text: string }
+  | { type: "assistant_message"; text: string }
+  | { type: "action_started"; summary: string }
+  | { type: "action_finished"; summary: string; ok: boolean; ms: number }
+  | { type: "observation"; seq: number; width: number; height: number; elements: number; bytes: number }
+  | { type: "step_timing"; step: number; model_first_token_ms: number; model_total_ms: number; act_ms: number; observe_ms: number }
+  | { type: "usage"; input_tokens: number; output_tokens: number }
+  | { type: "error"; message: string }
+  | { type: "run_finished"; summary: string; steps: number; ok: boolean };
+
+export type VoiceEvent =
+  | { type: "listening"; data: boolean }
+  | { type: "partial"; data: string }
+  | { type: "final"; data: string }
+  | { type: "speaking"; data: boolean }
+  | { type: "error"; data: string };
+
+export type Layout = "rail" | "panel" | "settings";
+
+export const api = {
+  getState: () => invoke<AppState>("get_state"),
+  signIn: () => invoke<AppState>("sign_in"),
+  cancelSignIn: () => invoke<void>("cancel_sign_in"),
+  signOut: () => invoke<AppState>("sign_out"),
+  listModels: () => invoke<ModelInfo[]>("list_models"),
+  setModel: (model: string) => invoke<void>("set_model", { model }),
+  runTask: (text: string) => invoke<void>("run_task", { text }),
+  steer: (text: string) => invoke<void>("steer", { text }),
+  stop: () => invoke<void>("stop"),
+  reset: () => invoke<void>("reset"),
+  saveSettings: (settings: Settings) => invoke<AppState>("save_settings", { settings }),
+  setApiKey: (key: string | null) => invoke<AppState>("set_api_key", { key }),
+  voiceStart: () => invoke<void>("voice_start"),
+  voiceStop: () => invoke<void>("voice_stop"),
+  setLayout: (layout: Layout) => invoke<void>("set_layout", { layout }),
+  hide: () => invoke<void>("hide_window"),
+};
+
+export function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
+  return listen<T>(event, (e) => cb(e.payload));
+}
+
+export function errText(e: unknown): string {
+  if (typeof e === "string") return e;
+  if (e instanceof Error) return e.message;
+  return String(e);
+}

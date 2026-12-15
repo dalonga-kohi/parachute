@@ -1,0 +1,314 @@
+//! Observation formatting, conversation history and request building.
+
+use crate::frame::ModelSpace;
+use crate::types::{Rect, UiSnapshot, WindowInfo};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+pub const MAX_ELEMENT_LINES: usize = 250;
+pub const OMITTED_IMAGE: &str = "[older screenshot omitted]";
+
+/// A processed observation ready to go into the conversation.
+#[derive(Clone, Debug)]
+pub struct Observation {
+    pub image_url: String,
+    pub text: String,
+    pub map: ModelSpace,
+    /// Element id → screen-space rect (for cursor animation and validation).
+    pub elements: HashMap<String, Rect>,
+    pub seq: u64,
+    pub bytes: usize,
+    pub element_count: usize,
+}
+
+fn quote(s: &str, max: usize) -> String {
+    let mut out = String::with_capacity(s.len().min(max) + 2);
+    out.push('"');
+    for (i, c) in s.chars().enumerate() {
+        if i >= max {
+            out.push('…');
+            break;
+        }
+        match c {
+            '"' => out.push('\''),
+            '\n' | '\r' | '\t' => out.push(' '),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Build the observation text and element map. `monitor` is the captured area in screen px.
+pub fn describe(
+    snapshot: Option<&UiSnapshot>,
+    map: &ModelSpace,
+    monitor: Rect,
+    note: Option<&str>,
+) -> (String, HashMap<String, Rect>, usize) {
+    let mut text = String::with_capacity(4096);
+    let _ = write!(text, "Screen {}x{}.", map.model_width, map.model_height);
+    let mut elements = HashMap::new();
+    let mut count = 0;
+    if let Some(snap) = snapshot {
+        if let Some(WindowInfo { title, process, .. }) = &snap.window {
+            let _ = write!(text, " Active window: {} ({process}).", quote(title, 120));
+        }
+        let bounds = map.bounds();
+        let mut lines = 0usize;
+        let mut list = String::new();
+        for e in &snap.elements {
+            let Some(on_screen) = e.rect.intersect(&monitor) else { continue };
+            let r = map.rect_to_model(on_screen);
+            if r.is_empty() || r.intersect(&bounds).is_none() {
+                continue;
+            }
+            elements.insert(e.id.clone(), on_screen);
+            count += 1;
+            if lines >= MAX_ELEMENT_LINES {
+                continue;
+            }
+            lines += 1;
+            let _ = write!(list, "\n{} {} {} @{},{} {}x{}", e.id, e.role, quote(&e.name, 60), r.x, r.y, r.w, r.h);
+            if let Some(v) = e.value.as_deref().filter(|v| !v.is_empty()) {
+                let _ = write!(list, " ={}", quote(v, 60));
+            }
+            if let Some(s) = e.state.as_deref().filter(|s| !s.is_empty()) {
+                let _ = write!(list, " [{s}]");
+            }
+            if !e.enabled {
+                list.push_str(" (disabled)");
+            }
+            if e.focused {
+                list.push_str(" *focused");
+            }
+        }
+        if lines > 0 {
+            text.push_str("\nElements (id role name @x,y wxh):");
+            text.push_str(&list);
+            if count > lines || snap.truncated {
+                text.push_str("\n(element list truncated)");
+            }
+        }
+    }
+    if let Some(n) = note {
+        let _ = write!(text, "\n{n}");
+    }
+    (text, elements, count)
+}
+
+pub fn user_text(text: &str) -> Value {
+    json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
+}
+
+pub fn observation_message(prefix: Option<&str>, obs: &Observation, detail: &str) -> Value {
+    let text = match prefix {
+        Some(p) => format!("{p}\n\n{}", obs.text),
+        None => obs.text.clone(),
+    };
+    json!({"type": "message", "role": "user", "content": [
+        {"type": "input_text", "text": text},
+        {"type": "input_image", "image_url": obs.image_url, "detail": detail}
+    ]})
+}
+
+pub fn function_output(call_id: &str, output: &str) -> Value {
+    json!({"type": "function_call_output", "call_id": call_id, "output": output})
+}
+
+/// Reduce a model output item to the minimal form that can be replayed with `store:false`
+/// (no server ids). Reasoning items without encrypted content cannot be replayed and are dropped.
+pub fn replayable(item: &Value) -> Option<Value> {
+    match item.get("type")?.as_str()? {
+        "function_call" => Some(json!({
+            "type": "function_call",
+            "call_id": item.get("call_id")?,
+            "name": item.get("name")?,
+            "arguments": item.get("arguments").cloned().unwrap_or(json!("{}")),
+        }))
+        .map(|mut v| {
+            if let Some(ns) = item.get("namespace") {
+                v["namespace"] = ns.clone();
+            }
+            v
+        }),
+        "message" => {
+            let text: String = item
+                .get("content")?
+                .as_array()?
+                .iter()
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect();
+            (!text.is_empty()).then(|| {
+                json!({"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]})
+            })
+        }
+        "reasoning" if item.get("encrypted_content").is_some_and(|v| !v.is_null()) => {
+            let mut v = item.clone();
+            if let Some(o) = v.as_object_mut() {
+                o.remove("id");
+                o.remove("status");
+            }
+            Some(v)
+        }
+        _ => None,
+    }
+}
+
+/// Keep images only in the last `keep` user messages that carry one.
+pub fn prune_images(history: &mut [Value], keep: usize) {
+    let mut seen = 0;
+    for item in history.iter_mut().rev() {
+        let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else { continue };
+        let has_image = content.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("input_image"));
+        if !has_image {
+            continue;
+        }
+        seen += 1;
+        if seen > keep {
+            for p in content.iter_mut() {
+                if p.get("type").and_then(Value::as_str) == Some("input_image") {
+                    *p = json!({"type": "input_text", "text": OMITTED_IMAGE});
+                }
+            }
+        }
+    }
+}
+
+/// Drop the oldest items so history stays bounded, never starting on an orphaned
+/// function_call_output (its call must precede it).
+pub fn trim_history(history: &mut Vec<Value>, max_items: usize) {
+    if history.len() <= max_items {
+        return;
+    }
+    let mut cut = history.len() - max_items;
+    while cut < history.len() {
+        let t = history[cut].get("type").and_then(Value::as_str);
+        if t == Some("function_call_output") || t == Some("function_call") {
+            cut += 1;
+        } else {
+            break;
+        }
+    }
+    history.drain(..cut);
+}
+
+/// Everything needed for one `response.create` body (besides `input`).
+pub struct RequestParams<'a> {
+    pub model: &'a str,
+    pub instructions: &'a str,
+    pub tools: &'a Value,
+    pub reasoning_effort: &'a str,
+    pub service_tier: &'a str,
+    pub previous_response_id: Option<&'a str>,
+}
+
+pub fn build_request(p: &RequestParams<'_>, input: Vec<Value>) -> Value {
+    let mut body = json!({
+        "model": p.model,
+        "instructions": p.instructions,
+        "input": input,
+        "tools": [p.tools],
+        "parallel_tool_calls": false,
+    });
+    if !p.reasoning_effort.is_empty() {
+        body["reasoning"] = json!({"effort": p.reasoning_effort});
+    }
+    if !p.service_tier.is_empty() {
+        body["service_tier"] = json!(p.service_tier);
+    }
+    if let Some(id) = p.previous_response_id {
+        body["previous_response_id"] = json!(id);
+    }
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::{Point, UiElement};
+
+    fn img_msg(n: u32) -> Value {
+        json!({"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": format!("obs {n}")},
+            {"type": "input_image", "image_url": "data:x", "detail": "original"}]})
+    }
+
+    #[test]
+    fn prunes_all_but_last_images() {
+        let mut h = vec![img_msg(1), function_output("c1", "ok"), img_msg(2), img_msg(3)];
+        prune_images(&mut h, 2);
+        assert_eq!(h[0]["content"][1]["text"], OMITTED_IMAGE);
+        assert_eq!(h[2]["content"][1]["type"], "input_image");
+        assert_eq!(h[3]["content"][1]["type"], "input_image");
+    }
+
+    #[test]
+    fn trim_never_orphans_outputs() {
+        let mut h = vec![
+            user_text("task"),
+            json!({"type": "function_call", "call_id": "a", "name": "act", "arguments": "{}"}),
+            function_output("a", "ok"),
+            img_msg(1),
+        ];
+        trim_history(&mut h, 3);
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0]["content"][0]["text"], "obs 1");
+    }
+
+    #[test]
+    fn replayable_strips_ids() {
+        let fc = json!({"type": "function_call", "id": "fc_1", "status": "completed", "call_id": "c", "name": "act", "arguments": "{}"});
+        let r = replayable(&fc).unwrap();
+        assert!(r.get("id").is_none());
+        assert_eq!(r["call_id"], "c");
+        assert!(replayable(&json!({"type": "reasoning", "id": "rs_1", "summary": []})).is_none());
+        let msg = json!({"type": "message", "id": "m", "role": "assistant", "content": [{"type": "output_text", "text": "hi"}]});
+        assert_eq!(replayable(&msg).unwrap()["content"][0]["text"], "hi");
+    }
+
+    #[test]
+    fn describes_elements_in_model_space() {
+        let map = ModelSpace { origin: Point::new(1920, 0), scale: 2.0, model_width: 1280, model_height: 720 };
+        let monitor = Rect::new(1920, 0, 2560, 1440);
+        let el = |id: &str, r: Rect| UiElement {
+            id: id.into(),
+            role: "button".into(),
+            name: "Save \"now\"".into(),
+            value: None,
+            rect: r,
+            enabled: true,
+            focused: false,
+            depth: 0,
+            patterns: vec![],
+            state: None,
+        };
+        let snap = UiSnapshot {
+            window: None,
+            elements: vec![el("e1", Rect::new(1920 + 200, 100, 80, 40)), el("e2", Rect::new(0, 0, 50, 50))],
+            truncated: false,
+            elapsed_ms: 1,
+        };
+        let (text, map_el, n) = describe(Some(&snap), &map, monitor, None);
+        assert_eq!(n, 1);
+        assert!(text.contains("e1 button \"Save 'now'\" @100,50 40x20"), "{text}");
+        assert!(!text.contains("e2"));
+        assert!(map_el.contains_key("e1"));
+    }
+
+    #[test]
+    fn request_has_no_forbidden_fields() {
+        let tools = json!({"type": "namespace"});
+        let body = build_request(
+            &RequestParams { model: "m", instructions: "i", tools: &tools, reasoning_effort: "low", service_tier: "", previous_response_id: Some("r1") },
+            vec![user_text("x")],
+        );
+        for k in ["temperature", "max_output_tokens", "metadata", "user", "truncation", "service_tier"] {
+            assert!(body.get(k).is_none(), "{k}");
+        }
+        assert_eq!(body["reasoning"]["effort"], "low");
+        assert_eq!(body["previous_response_id"], "r1");
+    }
+}

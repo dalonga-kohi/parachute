@@ -1,0 +1,108 @@
+import { useEffect, useRef, useState } from "react";
+import { ArrowUp, Loader2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/input";
+import { Glyph } from "./glyph";
+import { cn } from "@/lib/utils";
+
+interface Props {
+  signedIn: boolean;
+  signingIn: boolean;
+  running: boolean;
+  narration: string;
+  previous: string;
+  detail: string;
+  error: string;
+  partial: string;
+  onSubmit: (text: string) => void;
+  onSignIn: () => void;
+  onCancelSignIn: () => void;
+}
+
+export function CommandPanel(p: Props) {
+  const [text, setText] = useState("");
+  const ref = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    ref.current?.focus();
+  }, [p.signedIn]);
+
+  // Auto-grow up to 4 lines.
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.height = "0px";
+    el.style.height = Math.min(el.scrollHeight, 96) + "px";
+  }, [text]);
+
+  if (!p.signedIn) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-6 px-8 text-center">
+        <Glyph className="size-10 text-white/90" />
+        {p.signingIn ? (
+          <div className="flex flex-col items-center gap-3">
+            <p className="text-sm text-muted-foreground">Finish signing in in your browser</p>
+            <Button variant="ghost" size="sm" onClick={p.onCancelSignIn}>
+              Cancel
+            </Button>
+          </div>
+        ) : (
+          <Button variant="primary" size="lg" onClick={p.onSignIn} autoFocus>
+            Continue with ChatGPT
+          </Button>
+        )}
+        {p.error && <p className="text-xs text-destructive/80">{p.error}</p>}
+      </div>
+    );
+  }
+
+  const submit = () => {
+    const t = text.trim();
+    if (!t) return;
+    p.onSubmit(t);
+    setText("");
+  };
+
+  return (
+    <div className="flex h-full flex-col gap-4 p-4">
+      <div className="flex items-end gap-2 rounded-[22px] bg-white/6 py-2 pl-4 pr-2 focus-within:bg-white/9 transition-colors">
+        <Textarea
+          ref={ref}
+          rows={1}
+          value={text}
+          placeholder={p.partial || (p.running ? "Add guidance…" : "Ask Parachute…")}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              submit();
+            }
+          }}
+          className="py-1.5"
+          aria-label="Task"
+        />
+        <Button
+          variant="primary"
+          size="icon-sm"
+          onClick={submit}
+          disabled={!text.trim()}
+          aria-label={p.running ? "Send guidance" : "Run"}
+        >
+          <ArrowUp strokeWidth={2} />
+        </Button>
+      </div>
+
+      <div className="flex min-h-0 flex-1 flex-col justify-end gap-1.5 px-1" aria-live="polite">
+        {p.previous && <p className="line-clamp-1 text-[13px] text-white/25 transition-opacity">{p.previous}</p>}
+        {p.narration && <p className="line-clamp-3 text-[14px] leading-5 text-white/90">{p.narration}</p>}
+        {p.running && p.detail && (
+          <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
+            <Loader2 className="size-3 animate-spin" strokeWidth={1.5} />
+            <span className="truncate">{p.detail}</span>
+          </p>
+        )}
+        {p.error && <p className={cn("line-clamp-2 text-xs text-destructive/80")}>{p.error}</p>}
+      </div>
+    </div>
+  );
+}

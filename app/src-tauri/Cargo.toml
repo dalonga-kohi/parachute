@@ -22,3 +22,10 @@ parking_lot.workspace = true
 tauri.workspace = true
 tauri-plugin-global-shortcut.workspace = true
 tauri-plugin-opener.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }

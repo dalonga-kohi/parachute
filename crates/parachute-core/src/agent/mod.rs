@@ -1,49 +1,883 @@
 //! The computer-use agent loop.
+//!
+//! One turn = one Responses request. The model answers with tool calls in the `computer`
+//! namespace; `act` carries a whole batch of input steps so several actions cost a single
+//! round trip. After acting we wait for the screen to settle (frame-change based, not fixed
+//! sleeps), capture + encode a screenshot and the UI-Automation element list in parallel, and
+//! send them back. On a WebSocket session the conversation continues with
+//! `previous_response_id` (only new items are sent); otherwise, and every
+//! [`CHAIN_MAX_STEPS`] steps, the pruned history is replayed.
+
+mod context;
+mod prompt;
+mod tools;
+
+pub use prompt::INSTRUCTIONS;
+pub use tools::tool_schema;
 
 use crate::config::Settings;
-use crate::openai::ModelClient;
+use crate::frame::{data_url, encode_for_model};
+use crate::openai::{ModelClient, ResponsesSession};
 use crate::platform::Platform;
-use crate::types::AgentEvent;
+use crate::types::{AgentEvent, CursorState, Point, Rect, SnapshotOptions};
 use crate::Result;
+use anyhow::{anyhow, bail};
+use context::{
+    build_request, describe, function_output, observation_message, prune_images, replayable,
+    trim_history, user_text, Observation, RequestParams,
+};
+use parking_lot::{Mutex, RwLock};
+use serde_json::Value;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::mpsc::UnboundedSender;
+use std::time::{Duration, Instant};
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
+
+/// Used when the settings leave the model empty and the model list can't be fetched.
+pub const FALLBACK_MODEL: &str = "gpt-6.1-terra";
+/// Start a fresh (pruned) server-side chain after this many chained steps.
+pub const CHAIN_MAX_STEPS: u32 = 25;
+const KEEP_IMAGES: usize = 2;
+const MAX_HISTORY_ITEMS: usize = 300;
+/// No server event for this long = stalled stream.
+const STREAM_IDLE: Duration = Duration::from_secs(90);
+/// How long to wait for the automatic continuation after a steer.
+const CONTINUATION_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+struct Conversation {
+    history: Vec<Value>,
+    /// `history[sent_upto..]` has not been sent on the current server chain yet.
+    sent_upto: usize,
+    last_response_id: Option<String>,
+    chain_steps: u32,
+    /// Session generation the chain lives on (WebSocket-local cache).
+    session_gen: u64,
+}
 
 pub struct Agent {
-    _todo: (),
+    platform: Platform,
+    client: RwLock<Arc<ModelClient>>,
+    settings: RwLock<Settings>,
+    running: AtomicBool,
+    cancel_tx: watch::Sender<bool>,
+    steer_tx: UnboundedSender<String>,
+    steer_rx: tokio::sync::Mutex<UnboundedReceiver<String>>,
+    conv: Mutex<Conversation>,
+    session: tokio::sync::Mutex<Option<(u64, Arc<ResponsesSession>)>>,
+    session_gen: AtomicU64,
+    session_stale: AtomicBool,
+    model_cache: Mutex<Option<String>>,
+}
+
+/// Marker error for a user cancel.
+#[derive(Debug)]
+struct Cancelled;
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("stopped")
+    }
+}
+impl std::error::Error for Cancelled {}
+
+fn is_cancelled(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<Cancelled>().is_some()
 }
 
 impl Agent {
     pub fn new(platform: Platform, client: Arc<ModelClient>, settings: Settings) -> Arc<Self> {
-        let _ = (platform, client, settings);
-        todo!()
+        let (steer_tx, steer_rx) = mpsc::unbounded_channel();
+        let (cancel_tx, _) = watch::channel(false);
+        Arc::new(Self {
+            platform,
+            client: RwLock::new(client),
+            settings: RwLock::new(settings),
+            running: AtomicBool::new(false),
+            cancel_tx,
+            steer_tx,
+            steer_rx: tokio::sync::Mutex::new(steer_rx),
+            conv: Mutex::new(Conversation::default()),
+            session: tokio::sync::Mutex::new(None),
+            session_gen: AtomicU64::new(0),
+            session_stale: AtomicBool::new(false),
+            model_cache: Mutex::new(None),
+        })
     }
+
     pub fn update_settings(&self, settings: Settings) {
-        let _ = settings;
-        todo!()
+        let mut s = self.settings.write();
+        if s.prefer_websocket != settings.prefer_websocket {
+            self.session_stale.store(true, Ordering::SeqCst);
+        }
+        if s.model != settings.model {
+            *self.model_cache.lock() = None;
+        }
+        self.platform.input.set_cursor_mode(settings.cursor_mode);
+        *s = settings;
     }
+
     /// Replace the model client (after sign-in / account switch / API-key toggle).
     pub fn set_client(&self, client: Arc<ModelClient>) {
-        let _ = client;
-        todo!()
+        *self.client.write() = client;
+        *self.model_cache.lock() = None;
+        self.session_stale.store(true, Ordering::SeqCst);
     }
+
     /// Run one task to completion (or cancel). Conversation context carries over between tasks
     /// until `reset_conversation`. Returns Err only for setup failures; run errors are emitted as events.
     pub async fn run(self: &Arc<Self>, task: String, events: UnboundedSender<AgentEvent>) -> Result<()> {
-        let _ = (task, events);
-        todo!()
+        if self.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            let _ = events.send(AgentEvent::Error { message: "A task is already running.".into() });
+            return Ok(());
+        }
+        let _guard = RunGuard(self.clone());
+        self.cancel_tx.send_replace(false);
+        let mut steer_rx = self.steer_rx.lock().await;
+        while steer_rx.try_recv().is_ok() {}
+        let settings = self.settings.read().clone();
+        let mut run = Run {
+            agent: self.clone(),
+            events,
+            steer_rx: &mut steer_rx,
+            cancel: self.cancel_tx.subscribe(),
+            settings,
+            obs: None,
+            cursor: None,
+            pending_steers: Vec::new(),
+            deferred: Vec::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            step: 0,
+        };
+        run.go(task).await;
+        Ok(())
     }
+
     /// Add user guidance to the running task (mid-turn steering). Returns false if nothing is running.
     pub fn steer(&self, text: String) -> bool {
-        let _ = text;
-        todo!()
+        let text = text.trim().to_string();
+        if !self.is_running() || text.is_empty() {
+            return false;
+        }
+        self.steer_tx.send(text).is_ok()
     }
+
     pub fn cancel(&self) {
-        todo!()
+        if self.is_running() {
+            self.cancel_tx.send_replace(true);
+        }
+        self.platform.voice.stop_speaking();
     }
+
     pub fn is_running(&self) -> bool {
-        todo!()
+        self.running.load(Ordering::SeqCst)
     }
+
     pub fn reset_conversation(&self) {
-        todo!()
+        *self.conv.lock() = Conversation::default();
+    }
+
+    async fn session(&self, prefer_ws: bool) -> Result<(u64, Arc<ResponsesSession>)> {
+        let mut guard = self.session.lock().await;
+        let stale = self.session_stale.swap(false, Ordering::SeqCst);
+        if !stale {
+            if let Some((gen, s)) = guard.as_ref() {
+                if s.is_alive() {
+                    return Ok((*gen, s.clone()));
+                }
+            }
+        }
+        *guard = None;
+        let client = self.client.read().clone();
+        let s = Arc::new(client.connect(prefer_ws).await?);
+        let gen = self.session_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        *guard = Some((gen, s.clone()));
+        Ok((gen, s))
+    }
+
+    async fn drop_session(&self) {
+        *self.session.lock().await = None;
+    }
+
+    async fn resolve_model(&self) -> String {
+        let configured = self.settings.read().model.clone();
+        if !configured.is_empty() {
+            return configured;
+        }
+        if let Some(m) = self.model_cache.lock().clone() {
+            return m;
+        }
+        let client = self.client.read().clone();
+        let picked = match tokio::time::timeout(Duration::from_secs(10), client.list_models()).await {
+            Ok(Ok(list)) => ModelClient::pick_default_model(&list),
+            _ => None,
+        };
+        let model = picked.unwrap_or_else(|| FALLBACK_MODEL.to_string());
+        *self.model_cache.lock() = Some(model.clone());
+        model
+    }
+}
+
+/// Resets run state and the overlay however the run ends.
+struct RunGuard(Arc<Agent>);
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        let o = &self.0.platform.overlay;
+        o.caption(None);
+        o.hide_agent_cursor();
+        o.set_active_border(false);
+        self.0.running.store(false, Ordering::SeqCst);
+    }
+}
+
+struct ToolCall {
+    call_id: String,
+    name: String,
+    arguments: String,
+}
+
+struct Turn {
+    calls: Vec<ToolCall>,
+    text: String,
+    first_ms: u32,
+    total_ms: u32,
+}
+
+/// Result of one tool call.
+struct ToolResult {
+    output: String,
+    observe: bool,
+    done: Option<String>,
+}
+
+impl ToolResult {
+    fn text(output: impl Into<String>) -> Self {
+        Self { output: output.into(), observe: false, done: None }
+    }
+}
+
+enum StreamEv {
+    Cancel,
+    Steer(String),
+    Event(Option<Result<Value>>),
+    Idle,
+}
+
+struct Run<'a> {
+    agent: Arc<Agent>,
+    events: UnboundedSender<AgentEvent>,
+    steer_rx: &'a mut UnboundedReceiver<String>,
+    cancel: watch::Receiver<bool>,
+    settings: Settings,
+    obs: Option<Observation>,
+    cursor: Option<Point>,
+    /// Steering text not delivered through `response.steer`; goes into the next input.
+    pending_steers: Vec<String>,
+    /// Observation messages produced by tools (`watch`), appended after the tool outputs.
+    deferred: Vec<Value>,
+    input_tokens: u64,
+    output_tokens: u64,
+    step: u32,
+}
+
+impl Run<'_> {
+    fn emit(&self, e: AgentEvent) {
+        let _ = self.events.send(e);
+    }
+
+    fn cancelled(&self) -> bool {
+        *self.cancel.borrow()
+    }
+
+    fn platform(&self) -> &Platform {
+        &self.agent.platform
+    }
+
+    async fn go(&mut self, task: String) {
+        self.emit(AgentEvent::RunStarted { task: task.clone() });
+        self.platform().overlay.set_active_border(true);
+        let (summary, ok) = match self.drive(&task).await {
+            Ok(r) => r,
+            Err(e) if is_cancelled(&e) => ("Stopped.".to_string(), false),
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.emit(AgentEvent::Error { message: msg.clone() });
+                (msg, false)
+            }
+        };
+        self.emit(AgentEvent::RunFinished { summary, steps: self.step, ok });
+    }
+
+    async fn drive(&mut self, task: &str) -> Result<(String, bool)> {
+        let model_fut = self.agent.resolve_model();
+        let (model, obs) = tokio::join!(model_fut, self.observe(None));
+        let obs = obs?;
+        {
+            let detail = self.settings.image_detail.clone();
+            let msg = observation_message(Some(&format!("Task: {task}")), &obs, &detail);
+            self.push_history(msg);
+        }
+        self.obs = Some(obs);
+
+        let mut retries = 1u32;
+        loop {
+            if self.cancelled() {
+                return Err(Cancelled.into());
+            }
+            if self.step >= self.settings.max_steps.max(1) {
+                return Ok(("Step limit reached.".into(), false));
+            }
+            self.step += 1;
+            self.settings = self.agent.settings.read().clone();
+            self.flush_steers();
+
+            let turn = match self.model_turn(&model).await {
+                Ok(t) => {
+                    retries = 1;
+                    t
+                }
+                Err(e) if is_cancelled(&e) => return Err(e),
+                Err(e) => {
+                    let alive = matches!(self.agent.session.lock().await.as_ref(), Some((_, s)) if s.is_alive());
+                    if retries > 0 && !alive {
+                        retries -= 1;
+                        self.step -= 1;
+                        self.agent.drop_session().await;
+                        self.agent.conv.lock().last_response_id = None;
+                        self.emit(AgentEvent::Status { text: "Reconnecting…".into() });
+                        continue;
+                    }
+                    return Err(e);
+                }
+            };
+
+            if turn.calls.is_empty() {
+                self.drain_steer_channel();
+                if !self.pending_steers.is_empty() {
+                    continue;
+                }
+                let text = turn.text.trim();
+                return Ok((if text.is_empty() { "Done.".into() } else { text.to_string() }, true));
+            }
+
+            let t_act = Instant::now();
+            let mut need_observe = false;
+            let mut finished = None;
+            let mut outputs = Vec::with_capacity(turn.calls.len());
+            for call in &turn.calls {
+                if self.cancelled() {
+                    return Err(Cancelled.into());
+                }
+                let r = self.run_tool(call).await?;
+                need_observe |= r.observe;
+                outputs.push(function_output(&call.call_id, &r.output));
+                if r.done.is_some() {
+                    finished = r.done;
+                    break;
+                }
+            }
+            // Every call needs an output, even ones skipped after `done`.
+            for call in turn.calls.iter().skip(outputs.len()) {
+                outputs.push(function_output(&call.call_id, "skipped"));
+            }
+            let act_ms = t_act.elapsed().as_millis() as u32;
+            for o in outputs {
+                self.push_history(o);
+            }
+            let deferred = std::mem::take(&mut self.deferred);
+            let observed_by_tool = !deferred.is_empty();
+            for m in deferred {
+                self.push_history(m);
+            }
+            self.platform().overlay.caption(None);
+
+            if let Some(summary) = finished {
+                self.emit(AgentEvent::StepTiming {
+                    step: self.step,
+                    model_first_token_ms: turn.first_ms,
+                    model_total_ms: turn.total_ms,
+                    act_ms,
+                    observe_ms: 0,
+                });
+                return Ok((summary, true));
+            }
+
+            let t_obs = Instant::now();
+            if need_observe && !observed_by_tool {
+                let obs = self.observe(None).await?;
+                let prefix = self.take_steers_prefix();
+                let detail = self.settings.image_detail.clone();
+                let msg = observation_message(prefix.as_deref(), &obs, &detail);
+                self.push_history(msg);
+                self.obs = Some(obs);
+            }
+            self.emit(AgentEvent::StepTiming {
+                step: self.step,
+                model_first_token_ms: turn.first_ms,
+                model_total_ms: turn.total_ms,
+                act_ms,
+                observe_ms: t_obs.elapsed().as_millis() as u32,
+            });
+            if let Some(c) = self.cursor {
+                self.platform().overlay.agent_cursor(c, CursorState::Thinking);
+            }
+        }
+    }
+
+    fn push_history(&self, item: Value) {
+        let mut conv = self.agent.conv.lock();
+        let has_image = item
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|c| c.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("input_image")));
+        conv.history.push(item);
+        if has_image {
+            // Only the last few screenshots are ever replayed; free older ones now. Items already
+            // on the server chain are never re-sent while the chain lives, so this is safe.
+            prune_images(&mut conv.history, KEEP_IMAGES);
+        }
+    }
+
+    fn drain_steer_channel(&mut self) {
+        while let Ok(t) = self.steer_rx.try_recv() {
+            self.pending_steers.push(t);
+        }
+    }
+
+    fn take_steers_prefix(&mut self) -> Option<String> {
+        self.drain_steer_channel();
+        if self.pending_steers.is_empty() {
+            return None;
+        }
+        let s = self.pending_steers.drain(..).map(|t| format!("User: {t}")).collect::<Vec<_>>().join("\n");
+        Some(s)
+    }
+
+    /// Queued steering that arrived outside a stream becomes a user message.
+    fn flush_steers(&mut self) {
+        if let Some(prefix) = self.take_steers_prefix() {
+            self.push_history(user_text(&prefix));
+        }
+    }
+
+    async fn model_turn(&mut self, model: &str) -> Result<Turn> {
+        self.emit(AgentEvent::Status { text: "Thinking…".into() });
+        let (gen, sess) = self.agent.session(self.settings.prefer_websocket).await?;
+        let ws = sess.is_websocket();
+
+        let (input, prev) = {
+            let mut conv = self.agent.conv.lock();
+            let chain = ws
+                && sess.is_alive()
+                && conv.session_gen == gen
+                && conv.last_response_id.is_some()
+                && conv.chain_steps < CHAIN_MAX_STEPS
+                && conv.sent_upto <= conv.history.len();
+            if chain {
+                (conv.history[conv.sent_upto..].to_vec(), conv.last_response_id.clone())
+            } else {
+                prune_images(&mut conv.history, KEEP_IMAGES);
+                trim_history(&mut conv.history, MAX_HISTORY_ITEMS);
+                conv.chain_steps = 0;
+                conv.last_response_id = None;
+                (conv.history.clone(), None)
+            }
+        };
+        let tools = tool_schema();
+        let body = build_request(
+            &RequestParams {
+                model,
+                instructions: INSTRUCTIONS,
+                tools: &tools,
+                reasoning_effort: &self.settings.reasoning_effort,
+                service_tier: &self.settings.service_tier,
+                previous_response_id: prev.as_deref(),
+            },
+            input,
+        );
+
+        let t0 = Instant::now();
+        sess.create(body).await?;
+        {
+            let mut conv = self.agent.conv.lock();
+            conv.sent_upto = conv.history.len();
+            conv.session_gen = gen;
+        }
+
+        let mut current_id: Option<String> = None;
+        let mut calls = Vec::new();
+        let mut text = String::new();
+        let mut first_ms: Option<u32> = None;
+        let mut in_flight_steers: Vec<String> = Vec::new();
+        let mut accepted_steers: Vec<String> = Vec::new();
+        let mut expect_continuation = false;
+        let mut finished = false;
+        let mut cancel = self.cancel.clone();
+
+        loop {
+            let idle = if finished { CONTINUATION_WAIT } else { STREAM_IDLE };
+            let can_steer = ws && current_id.is_some() && !finished;
+            let ev = tokio::select! {
+                biased;
+                _ = cancel.changed() => StreamEv::Cancel,
+                Some(t) = self.steer_rx.recv(), if can_steer => StreamEv::Steer(t),
+                e = sess.next_event() => StreamEv::Event(e),
+                _ = tokio::time::sleep(idle) => StreamEv::Idle,
+            };
+            match ev {
+                StreamEv::Cancel => {
+                    if self.cancelled() {
+                        let _ = sess.cancel().await;
+                        return Err(Cancelled.into());
+                    }
+                }
+                StreamEv::Steer(t) => {
+                    let id = current_id.clone().unwrap_or_default();
+                    match sess.steer(&id, &t).await {
+                        Ok(()) => in_flight_steers.push(t),
+                        Err(_) => self.pending_steers.push(t),
+                    }
+                }
+                StreamEv::Idle => {
+                    if finished {
+                        // The expected continuation never came; treat the turn as complete.
+                        break;
+                    }
+                    let _ = sess.cancel().await;
+                    bail!("the model stopped responding");
+                }
+                StreamEv::Event(None) => {
+                    if finished && expect_continuation {
+                        // Keep reading: the automatic continuation arrives as a new response.
+                        expect_continuation = false;
+                        continue;
+                    }
+                    if finished {
+                        break;
+                    }
+                    bail!("connection closed before the response finished");
+                }
+                StreamEv::Event(Some(Err(e))) => return Err(e),
+                StreamEv::Event(Some(Ok(ev))) => {
+                    let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
+                    if first_ms.is_none()
+                        && (ty.ends_with(".delta") || ty == "response.output_item.added")
+                    {
+                        first_ms = Some(t0.elapsed().as_millis() as u32);
+                    }
+                    match ty {
+                        "response.created" | "response.in_progress" => {
+                            if let Some(id) = ev.pointer("/response/id").and_then(Value::as_str) {
+                                if ty == "response.created" && finished {
+                                    // Steering continuation started.
+                                    finished = false;
+                                    calls.clear();
+                                    text.clear();
+                                }
+                                current_id = Some(id.to_string());
+                            }
+                        }
+                        "response.output_text.delta" => {
+                            if let Some(d) = ev.get("delta").and_then(Value::as_str) {
+                                text.push_str(d);
+                                self.emit(AgentEvent::AssistantDelta { text: d.to_string() });
+                            }
+                        }
+                        "response.steer.accepted" => {
+                            if !in_flight_steers.is_empty() {
+                                accepted_steers.push(in_flight_steers.remove(0));
+                            }
+                        }
+                        "response.steer.failed" => {
+                            if !in_flight_steers.is_empty() {
+                                self.pending_steers.push(in_flight_steers.remove(0));
+                            }
+                        }
+                        "response.completed" | "response.incomplete" => {
+                            let resp = ev.get("response").cloned().unwrap_or(Value::Null);
+                            let steered = ty == "response.incomplete"
+                                && resp.pointer("/incomplete_details/reason").and_then(Value::as_str) == Some("steered");
+                            self.absorb_response(&resp, &mut calls, &accepted_steers);
+                            accepted_steers.clear();
+                            finished = true;
+                            if steered {
+                                expect_continuation = true;
+                                // Partial calls from the interrupted response are superseded.
+                                calls.clear();
+                            } else if !calls.is_empty() {
+                                // The server keeps accepted steering until our tool results arrive.
+                                break;
+                            } else if !in_flight_steers.is_empty() {
+                                expect_continuation = true;
+                            } else {
+                                break;
+                            }
+                        }
+                        "response.failed" => {
+                            let msg = ev
+                                .pointer("/response/error/message")
+                                .and_then(Value::as_str)
+                                .unwrap_or("the response failed");
+                            bail!("{msg}");
+                        }
+                        "error" => {
+                            let msg = ev
+                                .pointer("/error/message")
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| ev.to_string());
+                            bail!("{msg}");
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        // Steers never acknowledged go into the next input.
+        self.pending_steers.extend(in_flight_steers);
+
+        let total_ms = t0.elapsed().as_millis() as u32;
+        if !text.trim().is_empty() {
+            self.emit(AgentEvent::AssistantMessage { text: text.trim().to_string() });
+        }
+        Ok(Turn { calls, text, first_ms: first_ms.unwrap_or(total_ms), total_ms })
+    }
+
+    /// Record a finished response: outputs into history, chain bookkeeping, usage, tool calls.
+    fn absorb_response(&mut self, resp: &Value, calls: &mut Vec<ToolCall>, accepted_steers: &[String]) {
+        let outputs = resp.get("output").and_then(Value::as_array).cloned().unwrap_or_default();
+        {
+            let mut conv = self.agent.conv.lock();
+            for s in accepted_steers {
+                conv.history.push(user_text(&format!("User: {s}")));
+            }
+            for item in &outputs {
+                if let Some(v) = replayable(item) {
+                    conv.history.push(v);
+                }
+            }
+            conv.sent_upto = conv.history.len();
+            if let Some(id) = resp.get("id").and_then(Value::as_str) {
+                conv.last_response_id = Some(id.to_string());
+                conv.chain_steps += 1;
+            }
+        }
+        for item in &outputs {
+            if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                calls.push(ToolCall {
+                    call_id: item.get("call_id").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    name: item.get("name").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    arguments: item.get("arguments").and_then(Value::as_str).unwrap_or("{}").to_string(),
+                });
+            }
+        }
+        if let Some(u) = resp.get("usage") {
+            self.input_tokens += u.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
+            self.output_tokens += u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
+            self.emit(AgentEvent::Usage { input_tokens: self.input_tokens, output_tokens: self.output_tokens });
+        }
+    }
+
+    async fn observe(&self, note: Option<&str>) -> Result<Observation> {
+        let s = &self.settings;
+        let screen = self.platform().screen.clone();
+        let quiet = Duration::from_millis(s.settle_quiet_ms as u64);
+        let max = Duration::from_millis(s.settle_max_ms as u64);
+        let settle = tokio::task::spawn_blocking(move || screen.wait_settled(quiet, max));
+        let snap = s.include_ui_tree.then(|| {
+            let ui = self.platform().ui.clone();
+            tokio::task::spawn_blocking(move || ui.snapshot(&SnapshotOptions::default()))
+        });
+        let frame = settle.await.map_err(|e| anyhow!("capture task: {e}"))??;
+        let (max_edge, quality) = (s.max_image_edge, s.jpeg_quality);
+        let f = frame.clone();
+        let enc = tokio::task::spawn_blocking(move || encode_for_model(&f, max_edge, quality));
+        let snapshot = match snap {
+            Some(h) => h.await.ok().and_then(|r| r.ok()),
+            None => None,
+        };
+        let enc = enc.await.map_err(|e| anyhow!("encode task: {e}"))??;
+        let monitor = Rect::new(frame.origin.x, frame.origin.y, frame.width as i32, frame.height as i32);
+        let (text, elements, count) = describe(snapshot.as_ref(), &enc.map, monitor, note);
+        self.emit(AgentEvent::Observation {
+            seq: frame.seq,
+            width: enc.width,
+            height: enc.height,
+            elements: count,
+            bytes: enc.jpeg.len(),
+        });
+        Ok(Observation {
+            image_url: data_url(&enc.jpeg),
+            text,
+            map: enc.map,
+            elements,
+            seq: frame.seq,
+            bytes: enc.jpeg.len(),
+            element_count: count,
+        })
+    }
+
+    async fn run_tool(&mut self, call: &ToolCall) -> Result<ToolResult> {
+        let args: Value = match serde_json::from_str(&call.arguments) {
+            Ok(v) => v,
+            Err(e) => return Ok(ToolResult::text(format!("error: arguments are not valid JSON ({e})"))),
+        };
+        let name = tools::base_name(&call.name);
+        Ok(match name {
+            "act" => self.tool_act(&args).await?,
+            "draw" => self.tool_draw(&args),
+            "clear_drawings" => {
+                self.platform().overlay.clear(args.get("id").and_then(Value::as_str));
+                ToolResult::text("ok")
+            }
+            "say" => {
+                let text = args.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                if !text.is_empty() {
+                    self.emit(AgentEvent::AssistantMessage { text: text.clone() });
+                    if self.settings.voice_replies {
+                        let _ = self.platform().voice.speak(&text);
+                    }
+                }
+                ToolResult::text("ok")
+            }
+            "watch" => self.tool_watch(&args).await?,
+            "list_windows" => {
+                let ui = self.platform().ui.clone();
+                match tokio::task::spawn_blocking(move || ui.windows()).await? {
+                    Ok(ws) => {
+                        let lines: Vec<String> = ws
+                            .iter()
+                            .take(40)
+                            .map(|w| {
+                                format!(
+                                    "hwnd={} \"{}\" ({}){}{}",
+                                    w.hwnd,
+                                    w.title.replace('"', "'"),
+                                    w.process,
+                                    if w.minimized { " [minimized]" } else { "" },
+                                    if w.foreground { " *foreground" } else { "" }
+                                )
+                            })
+                            .collect();
+                        ToolResult::text(if lines.is_empty() { "no windows".into() } else { lines.join("\n") })
+                    }
+                    Err(e) => ToolResult::text(format!("error: {e:#}")),
+                }
+            }
+            "done" => {
+                let s = args.get("summary").and_then(Value::as_str).unwrap_or("Done.").trim().to_string();
+                ToolResult { output: "ok".into(), observe: false, done: Some(if s.is_empty() { "Done.".into() } else { s }) }
+            }
+            other => ToolResult::text(format!("error: unknown tool `{other}`")),
+        })
+    }
+
+    async fn tool_act(&mut self, args: &Value) -> Result<ToolResult> {
+        let Some(obs) = self.obs.as_ref() else {
+            return Ok(ToolResult { output: "error: no observation yet".into(), observe: true, done: None });
+        };
+        let (steps, observe) = match tools::plan_act(args, &obs.map, &obs.elements, self.cursor) {
+            Ok(p) => p,
+            Err(e) => return Ok(ToolResult { output: format!("error: {e} (nothing executed)"), observe: false, done: None }),
+        };
+        let total = steps.len();
+        let overlay = self.platform().overlay.clone();
+        for (i, step) in steps.into_iter().enumerate() {
+            if self.cancelled() {
+                return Err(Cancelled.into());
+            }
+            self.emit(AgentEvent::ActionStarted { summary: step.summary.clone() });
+            overlay.caption(Some(step.caption));
+            if let Some((p, state)) = step.cursor {
+                overlay.agent_cursor(p, state);
+                self.cursor = Some(p);
+            }
+            let t = Instant::now();
+            let result: std::result::Result<String, String> = if let Some(action) = step.action {
+                let input = self.platform().input.clone();
+                match tokio::task::spawn_blocking(move || input.execute(&action)).await {
+                    Ok(Ok(r)) if r.ok => Ok(r.note),
+                    Ok(Ok(r)) => Err(if r.note.is_empty() { "failed".into() } else { r.note }),
+                    Ok(Err(e)) => Err(format!("{e:#}")),
+                    Err(e) => Err(format!("{e}")),
+                }
+            } else {
+                let mut cancel = self.cancel.clone();
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_millis(step.wait_ms as u64)) => Ok(String::new()),
+                    _ = cancel.changed() => return Err(Cancelled.into()),
+                }
+            };
+            let ms = t.elapsed().as_millis() as u32;
+            match result {
+                Ok(_) => {
+                    if let Some((p, b)) = step.ripple {
+                        overlay.click_ripple(p, b);
+                    }
+                    self.emit(AgentEvent::ActionFinished { summary: step.summary, ok: true, ms });
+                }
+                Err(note) => {
+                    self.emit(AgentEvent::ActionFinished { summary: step.summary.clone(), ok: false, ms });
+                    let output = format!(
+                        "step {}/{} ({}) failed: {note}. {} later step(s) not run.",
+                        i + 1,
+                        total,
+                        step.summary,
+                        total - i - 1
+                    );
+                    // Always show the result of a failure.
+                    return Ok(ToolResult { output, observe: true, done: None });
+                }
+            }
+        }
+        Ok(ToolResult { output: format!("ok ({total} step{})", if total == 1 { "" } else { "s" }), observe, done: None })
+    }
+
+    fn tool_draw(&mut self, args: &Value) -> ToolResult {
+        let Some(obs) = self.obs.as_ref() else {
+            return ToolResult::text("error: no observation yet");
+        };
+        match tools::plan_draw(args, &obs.map) {
+            Ok((shapes, clear_first)) => {
+                let overlay = &self.platform().overlay;
+                if clear_first {
+                    overlay.clear(None);
+                }
+                let n = shapes.len();
+                for s in shapes {
+                    overlay.draw(s);
+                }
+                ToolResult::text(format!("drew {n}"))
+            }
+            Err(e) => ToolResult::text(format!("error: {e}")),
+        }
+    }
+
+    async fn tool_watch(&mut self, args: &Value) -> Result<ToolResult> {
+        let secs = args.get("seconds").and_then(Value::as_f64).unwrap_or(5.0).clamp(0.1, 60.0);
+        if let Some(reason) = args.get("reason").and_then(Value::as_str) {
+            self.emit(AgentEvent::Status { text: reason.to_string() });
+        }
+        self.platform().overlay.caption(Some("Watching"));
+        let since = self.obs.as_ref().map(|o| o.seq).unwrap_or(0);
+        let screen = self.platform().screen.clone();
+        let timeout = Duration::from_secs_f64(secs);
+        let wait = tokio::task::spawn_blocking(move || screen.wait_change(since, timeout));
+        let mut cancel = self.cancel.clone();
+        let changed = tokio::select! {
+            r = wait => r.map_err(|e| anyhow!("watch task: {e}"))?.map(|f| f.is_some()).unwrap_or(false),
+            _ = cancel.changed() => return Err(Cancelled.into()),
+        };
+        let note = if changed { "Screen changed." } else { "No change." };
+        // `watch` carries its own observation so the loop doesn't capture twice.
+        let obs = self.observe(None).await?;
+        let prefix = self.take_steers_prefix();
+        let detail = self.settings.image_detail.clone();
+        let msg = observation_message(prefix.as_deref(), &obs, &detail);
+        self.obs = Some(obs);
+        // It must follow the function_call_output in history; `drive` appends it after outputs.
+        self.deferred.push(msg);
+        Ok(ToolResult::text(note))
     }
 }

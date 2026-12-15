@@ -1,0 +1,219 @@
+//! Tauri commands invoked by the UI.
+
+use crate::state::{Core, UiState};
+use crate::{hotkeys, window};
+use parachute_core::config::Settings;
+use parachute_core::openai::ModelInfo;
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
+
+type Res<T> = Result<T, String>;
+type Core_<'a> = State<'a, Arc<Core>>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[tauri::command]
+pub async fn get_state(core: Core_<'_>) -> Res<UiState> {
+    Ok(core.ui_state())
+}
+
+#[tauri::command]
+pub async fn sign_in(app: AppHandle, core: Core_<'_>) -> Res<UiState> {
+    let core = core.inner().clone();
+    if core.signing_in.swap(true, Ordering::SeqCst) {
+        return Err("Sign-in already in progress".into());
+    }
+    core.emit_state();
+    // Re-authorize a saved registration (e.g. to enable plan usage after a decline).
+    let reauth = core.auth.active_account().map(|a| a.client_id);
+    let opener = app.clone();
+    let open = Arc::new(move |url: &str| {
+        if let Err(e) = opener.opener().open_url(url, None::<&str>) {
+            tracing::error!("open browser: {e}");
+        }
+    });
+    let result = core.auth.sign_in(reauth, open).await;
+    core.signing_in.store(false, Ordering::SeqCst);
+    window::focus_main(&app);
+    match result {
+        Ok(account) => {
+            if core.settings.read().use_api_key {
+                core.update_settings(|s| s.use_api_key = false);
+            }
+            core.rebuild_client();
+            if account.plan_usage {
+                if let Err(e) = core.refresh_models().await {
+                    tracing::warn!("model list: {e:#}");
+                }
+            }
+            core.emit_state();
+            if !account.plan_usage {
+                return Err("ChatGPT plan usage wasn't allowed. Enable it in Settings.".into());
+            }
+            Ok(core.ui_state())
+        }
+        Err(e) => {
+            core.emit_state();
+            Err(err(e))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn cancel_sign_in(core: Core_<'_>) -> Res<()> {
+    core.auth.cancel_sign_in();
+    core.signing_in.store(false, Ordering::SeqCst);
+    core.emit_state();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn sign_out(core: Core_<'_>) -> Res<UiState> {
+    core.stop();
+    let r = core.auth.sign_out().await;
+    core.models.write().clear();
+    core.rebuild_client();
+    core.emit_state();
+    r.map_err(err)?;
+    Ok(core.ui_state())
+}
+
+#[tauri::command]
+pub async fn list_models(core: Core_<'_>) -> Res<Vec<ModelInfo>> {
+    let r = core.refresh_models().await.map_err(err);
+    core.emit_state();
+    r
+}
+
+#[tauri::command]
+pub async fn set_model(core: Core_<'_>, model: String) -> Res<()> {
+    core.update_settings(|s| s.model = model);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn run_task(core: Core_<'_>, text: String) -> Res<()> {
+    if !core.is_ready() {
+        return Err("Sign in first".into());
+    }
+    if core.agent.is_running() {
+        return Err("Already working — your message was not sent".into());
+    }
+    core.inner().submit(text);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn steer(core: Core_<'_>, text: String) -> Res<()> {
+    if !core.is_ready() {
+        return Err("Sign in first".into());
+    }
+    core.inner().submit(text);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop(core: Core_<'_>) -> Res<()> {
+    core.stop();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn reset(core: Core_<'_>) -> Res<()> {
+    core.stop();
+    core.agent.reset_conversation();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn save_settings(app: AppHandle, core: Core_<'_>, settings: Settings) -> Res<UiState> {
+    let old = core.settings.read().clone();
+    if settings.use_api_key && core.auth.api_key().is_none() {
+        return Err("Add an API key first".into());
+    }
+    core.update_settings(|s| *s = settings.clone());
+
+    if old.cursor_mode != settings.cursor_mode {
+        core.platform.input.set_cursor_mode(settings.cursor_mode);
+    }
+    if old.monitor != settings.monitor {
+        if let Err(e) = core.platform.screen.set_monitor(settings.monitor) {
+            tracing::warn!("set monitor: {e:#}");
+        }
+    }
+    if old.use_api_key != settings.use_api_key {
+        core.models.write().clear();
+        core.rebuild_client();
+        if core.is_ready() {
+            let _ = core.refresh_models().await;
+        }
+    }
+    if old.always_listening != settings.always_listening {
+        if settings.always_listening && core.is_ready() {
+            core.platform.voice.start_listening().map_err(err)?;
+        } else if !settings.always_listening {
+            core.platform.voice.stop_listening();
+        }
+    }
+    let hotkeys_changed = old.hotkey_toggle_window != settings.hotkey_toggle_window
+        || old.hotkey_push_to_talk != settings.hotkey_push_to_talk
+        || old.hotkey_stop != settings.hotkey_stop;
+    if hotkeys_changed {
+        if let Err(e) = hotkeys::register(&app, &settings) {
+            // Roll back to the shortcuts that worked.
+            core.update_settings(|s| {
+                s.hotkey_toggle_window = old.hotkey_toggle_window.clone();
+                s.hotkey_push_to_talk = old.hotkey_push_to_talk.clone();
+                s.hotkey_stop = old.hotkey_stop.clone();
+            });
+            let _ = hotkeys::register(&app, &core.settings.read());
+            core.emit_state();
+            return Err(format!("Shortcut not available: {e}"));
+        }
+    }
+    core.emit_state();
+    Ok(core.ui_state())
+}
+
+#[tauri::command]
+pub async fn set_api_key(core: Core_<'_>, key: Option<String>) -> Res<UiState> {
+    let key = key.map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    core.auth.set_api_key(key.as_deref()).map_err(err)?;
+    if key.is_none() && core.settings.read().use_api_key {
+        core.update_settings(|s| s.use_api_key = false);
+    }
+    core.rebuild_client();
+    core.emit_state();
+    Ok(core.ui_state())
+}
+
+#[tauri::command]
+pub async fn voice_start(core: Core_<'_>) -> Res<()> {
+    if !core.is_ready() {
+        return Err("Sign in first".into());
+    }
+    core.platform.voice.start_listening().map_err(err)
+}
+
+#[tauri::command]
+pub async fn voice_stop(core: Core_<'_>) -> Res<()> {
+    core.platform.voice.stop_listening();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_layout(app: AppHandle, core: Core_<'_>, layout: String) -> Res<()> {
+    window::apply_layout(&app, &layout).map_err(err)?;
+    *core.layout.lock() = layout;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn hide_window(app: AppHandle) -> Res<()> {
+    window::hide_main(&app);
+    Ok(())
+}
