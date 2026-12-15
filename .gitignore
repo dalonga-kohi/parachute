@@ -3,3 +3,4 @@
 node_modules
 *.log
 app/src-tauri/gen
+app/ui/dist
