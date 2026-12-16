@@ -20,7 +20,10 @@ export default function App() {
   const [error, setError] = useState("");
   const [partial, setPartial] = useState("");
   const streaming = useRef(false);
-  const [live, setLive] = useState(false);
+  const [phase, setPhase] = useState<"off" | "connecting" | "listening">("off");
+  const live = phase !== "off";
+  const levels = useRef<number[]>([]);
+  const [switching, setSwitching] = useState(false);
   const active = useRef<{ controller: AbortController; start?: () => void } | null>(null);
 
   const endLive = useCallback(() => {
@@ -28,7 +31,7 @@ export default function App() {
     if (!current) return;
     active.current = null;
     current.controller.abort();
-    setLive(false);
+    setPhase("off");
     if (current.start) void api.stop().catch((e) => setError(errText(e)));
   }, []);
 
@@ -37,14 +40,18 @@ export default function App() {
     const controller = new AbortController();
     active.current = { controller };
     setError("");
-    setLive(true);
+    levels.current = Array(16).fill(0);
+    setPhase("connecting");
     const fail = (error: unknown) => {
       if (controller.signal.aborted) return;
       setError(errText(error));
       endLive();
     };
     try {
-      const mic = await microphone(controller.signal, fail);
+      const mic = await microphone(controller.signal, fail, (rms) => {
+        levels.current.shift();
+        levels.current.push(rms);
+      });
       if (controller.signal.aborted) return;
       active.current = { controller, start: mic.start };
       await api.liveTask(mic.id);
@@ -54,7 +61,7 @@ export default function App() {
       if (active.current?.controller === controller) {
         controller.abort();
         active.current = null;
-        setLive(false);
+        setPhase("off");
       }
     }
   };
@@ -93,7 +100,10 @@ export default function App() {
       on<AgentEvent>("agent", (ev) => {
         switch (ev.type) {
           case "live_ready":
-            active.current?.start?.();
+            if (active.current?.start) {
+              active.current.start();
+              setPhase("listening");
+            }
             break;
           case "step_timing":
             setTiming(`Last step · model ${ev.model_total_ms} ms · actions ${ev.act_ms} ms · screen ${ev.observe_ms} ms`);
@@ -158,7 +168,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (!e.defaultPrevented && e.key === "Escape") {
         if (layout === "settings") setLayout("panel");
         else if (layout === "panel") setLayout("rail");
       }
@@ -196,7 +206,7 @@ export default function App() {
         <div
           className={cn(
             "glass grain relative min-w-0 flex-1 overflow-hidden rounded-[28px] transition-[opacity,transform] duration-300 ease-out",
-            layout === "settings" ? "h-full" : "max-h-full",
+            layout === "settings" ? "h-full" : "max-h-full overflow-y-auto",
             panelOpen
               ? "translate-x-0 opacity-100"
               : cn("pointer-events-none opacity-0", left ? "-translate-x-6" : "translate-x-6"),
@@ -219,6 +229,22 @@ export default function App() {
               signingIn={state.signing_in}
               running={state.running}
               live={live}
+              ready={phase === "listening"}
+              switching={switching}
+              capture={{
+                levels,
+                monitor: state.settings.monitor,
+                locked: switching || live || state.running,
+                localMic: state.listening,
+                onMonitor: async (monitor) => {
+                  setSwitching(true);
+                  try {
+                    await call(() => api.saveSettings({ ...state.settings, monitor }));
+                  } finally {
+                    setSwitching(false);
+                  }
+                },
+              }}
               allowLive={state.settings.use_api_key && !state.listening}
               onLive={live ? endLive : beginLive}
               narration={narration}
@@ -237,7 +263,7 @@ export default function App() {
         <Rail
           activity={currentActivity}
           running={state.running}
-          listening={state.listening}
+          listening={state.listening || phase === "listening"}
           canListen={signedIn && !live}
           onGlyph={() => setLayout(panelOpen ? "rail" : "panel")}
           onMic={() => call(() => (state.listening ? api.voiceStop() : api.voiceStart()))}

@@ -2,7 +2,7 @@ import { api } from "./api";
 
 // Capture is scoped to a single explicit Live task. A late permission grant
 // or a slow IPC call must never feed a subsequent session.
-export async function microphone(signal: AbortSignal, fail: (error: unknown) => void) {
+export async function microphone(signal: AbortSignal, fail: (error: unknown) => void, level: (rms: number) => void) {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
   });
@@ -28,6 +28,11 @@ export async function microphone(signal: AbortSignal, fail: (error: unknown) => 
   let queue = Promise.resolve();
   node.port.onmessage = ({ data }: MessageEvent<ArrayBuffer>) => {
     if (signal.aborted) return;
+    // Reuse the 50 ms PCM packet without opening a second audio stream.
+    const samples = new Int16Array(data);
+    let energy = 0;
+    for (const sample of samples) energy += sample * sample;
+    level(Math.sqrt(energy / samples.length) / 32768);
     if (++pending > 10) return fail(new Error("Microphone stream stalled"));
     queue = queue.then(async () => {
       if (!signal.aborted) await api.liveAudio(id, Array.from(new Uint8Array(data)));

@@ -56,6 +56,7 @@ fn main() {
             commands::steer,
             commands::stop,
             commands::reset,
+            commands::list_monitors,
             commands::save_settings,
             commands::set_api_key,
             commands::voice_start,

@@ -157,20 +157,26 @@ pub async fn reset(core: Core_<'_>) -> Res<()> {
 }
 
 #[tauri::command]
+pub async fn list_monitors(core: Core_<'_>) -> Res<Vec<parachute_core::types::MonitorInfo>> {
+    Ok(core.platform.screen.monitors())
+}
+
+#[tauri::command]
 pub async fn save_settings(app: AppHandle, core: Core_<'_>, settings: Settings) -> Res<UiState> {
     let old = core.settings.read().clone();
     if settings.use_api_key && core.auth.api_key().is_none() {
         return Err("Add an API key first".into());
     }
+    if old.monitor != settings.monitor {
+        if core.agent.is_running() || core.live.lock().is_some() {
+            return Err("Stop the current task before switching screens".into());
+        }
+        core.platform.screen.set_monitor(settings.monitor).map_err(err)?;
+    }
     core.update_settings(|s| *s = settings.clone());
 
     if old.cursor_mode != settings.cursor_mode {
         core.platform.input.set_cursor_mode(settings.cursor_mode);
-    }
-    if old.monitor != settings.monitor {
-        if let Err(e) = core.platform.screen.set_monitor(settings.monitor) {
-            tracing::warn!("set monitor: {e:#}");
-        }
     }
     if old.use_api_key != settings.use_api_key {
         core.models.write().clear();

@@ -1,3 +1,4 @@
+import { CaptureRow, type CaptureProps } from "./capture-row";
 import { useEffect, useRef, useState } from "react";
 import { ArrowUp, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -10,6 +11,9 @@ interface Props {
   signingIn: boolean;
   running: boolean;
   live: boolean;
+  ready: boolean;
+  switching: boolean;
+  capture: CaptureProps;
   allowLive: boolean;
   onLive: () => void;
   narration: string;
@@ -62,7 +66,7 @@ export function CommandPanel(p: Props) {
 
   const submit = () => {
     const t = text.trim();
-    if (!t) return;
+    if (!t || p.switching) return;
     p.onSubmit(t);
     setText("");
   };
@@ -89,20 +93,22 @@ export function CommandPanel(p: Props) {
           variant="primary"
           size="icon-sm"
           onClick={submit}
-          disabled={!text.trim()}
+          disabled={!text.trim() || p.switching}
           aria-label={p.running ? "Send guidance" : "Run"}
         >
           <ArrowUp strokeWidth={2} />
         </Button>
       </div>
 
+      <CaptureRow {...p.capture} live={p.live} ready={p.ready} />
+
       {(p.live || (p.allowLive && !p.running)) && (
         <div className="flex items-center gap-3 px-1">
-          <Button size="sm" variant={p.live ? "danger" : "glass"} onClick={p.onLive}>
+          <Button size="sm" variant={p.live ? "danger" : "glass"} disabled={p.switching} onClick={p.onLive}>
             {p.live ? "Stop live voice" : "Start live voice"}
           </Button>
           <span className="text-xs text-muted-foreground" aria-live="polite">
-            {p.live ? "Live mic + screen · close panel to stop" : "Shares mic + screen with OpenAI · API charges apply"}
+            {p.live ? "Mic + screen · close panel to stop" : "Shares mic + screen with OpenAI · API charges apply"}
           </span>
         </div>
       )}

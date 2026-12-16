@@ -79,7 +79,10 @@ export type VoiceEvent =
 
 export type Layout = "rail" | "panel" | "settings";
 
+export interface ScreenInfo { index: number; primary: boolean; rect: { w: number; h: number } }
+
 export const api = {
+  listMonitors: () => invoke<ScreenInfo[]>("list_monitors"),
   getState: () => invoke<AppState>("get_state"),
   signIn: () => invoke<AppState>("sign_in"),
   cancelSignIn: () => invoke<void>("cancel_sign_in"),

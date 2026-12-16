@@ -49,7 +49,7 @@ pub struct Core {
 
 impl Core {
     pub fn init(app: AppHandle) -> anyhow::Result<Arc<Self>> {
-        let settings = Settings::load();
+        let mut settings = Settings::load();
         let mut notice = None;
         let platform = match parachute_win::platform(&settings) {
             Ok(p) => p,
@@ -59,6 +59,10 @@ impl Core {
                 parachute_core::platform::null::platform()
             }
         };
+        // Match DxgiScreen's startup fallback after a display is disconnected.
+        if settings.monitor >= platform.screen.monitors().len() {
+            settings.monitor = 0;
+        }
         let dir = data_dir();
         std::fs::create_dir_all(&dir)?;
         let auth = AuthManager::new(dir, platform.secrets.clone())?;
