@@ -84,6 +84,7 @@ export type AgentEvent =
 export type VoiceEvent =
   | { type: "listening"; data: boolean }
   | { type: "partial"; data: string }
+  | { type: "sound"; data: string }
   | { type: "final"; data: string }
   | { type: "speaking"; data: boolean }
   | { type: "error"; data: string };

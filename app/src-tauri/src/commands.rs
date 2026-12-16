@@ -253,7 +253,7 @@ pub async fn voice_start(core: Core_<'_>) -> Res<()> {
 
 #[tauri::command]
 pub async fn voice_stop(core: Core_<'_>) -> Res<()> {
-    core.platform.voice.stop_listening();
+    core.platform.voice.finish_listening();
     Ok(())
 }
 

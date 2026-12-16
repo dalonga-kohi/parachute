@@ -1,4 +1,4 @@
-//! Tool schema (one `computer` namespace) and parsing of model tool calls into platform actions.
+//! Tool schema (one `parachute` namespace) and parsing of model tool calls into platform actions.
 
 use crate::frame::ModelSpace;
 use crate::types::{Action, Annotation, CursorState, MouseButton, Point, Rect, Shape};
@@ -6,7 +6,7 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-pub const NAMESPACE: &str = "computer";
+pub const NAMESPACE: &str = "parachute";
 
 /// The single namespace tool sent with every request. Descriptions are kept short: they are
 /// re-read on every turn and tokens cost latency.
@@ -132,7 +132,7 @@ pub fn tool_schema() -> Value {
     })
 }
 
-/// Normalise a function name that may come back namespaced ("computer.act", "computer__act").
+/// Normalise a function name that may come back namespaced ("parachute.act", "parachute__act").
 pub fn base_name(name: &str) -> &str {
     let n = name.rsplit('.').next().unwrap_or(name);
     n.rsplit("__").next().unwrap_or(n)
@@ -507,6 +507,7 @@ mod tests {
     fn schema_is_namespace() {
         let s = tool_schema();
         assert_eq!(s["type"], "namespace");
+        assert_eq!(s["name"], "parachute"); // "computer" is reserved by Responses.
         let names: Vec<_> = s["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert_eq!(names, ["act", "draw", "clear_drawings", "say", "watch", "list_windows", "done"]);
     }
@@ -514,8 +515,8 @@ mod tests {
     #[test]
     fn base_names() {
         assert_eq!(base_name("act"), "act");
-        assert_eq!(base_name("computer.act"), "act");
-        assert_eq!(base_name("computer__done"), "done");
+        assert_eq!(base_name("parachute.act"), "act");
+        assert_eq!(base_name("parachute__done"), "done");
     }
 
     #[test]

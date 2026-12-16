@@ -12,9 +12,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 
-/// How long a partial transcript must stay the same before a simple command runs early.
-const EARLY_COMMAND_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
-
 /// Snapshot sent to the UI.
 #[derive(Serialize, Clone)]
 pub struct UiState {
@@ -314,11 +311,6 @@ impl Core {
         let weak = Arc::downgrade(self);
         let awake = Mutex::new(None::<std::time::Instant>);
         let speaking = AtomicBool::new(false);
-        // A simple command in a partial transcript runs once the hypothesis has been stable
-        // briefly (the speaker paused), without waiting for the recognizer's end-of-phrase
-        // silence. `generation` cancels a pending run when speech continues; `done` keeps the
-        // final transcript of the same words from running it twice.
-        let early = Arc::new(Mutex::new((0u64, None::<String>)));
         self.platform.voice.set_sink(Arc::new(move |ev: VoiceEvent| {
             let Some(core) = weak.upgrade() else { return };
             if let VoiceEvent::Speaking(value) = &ev {
@@ -336,36 +328,8 @@ impl Core {
             }
             if core.live.lock().is_some() { return; }
             if matches!(ev, VoiceEvent::Listening(true)) { core.prewarm(); }
-            if let VoiceEvent::Partial(text) = &ev {
-                let generation = { let mut e = early.lock(); e.0 += 1; e.0 };
-                let now = std::time::Instant::now();
-                let candidate = if speaking.load(Ordering::SeqCst) {
-                    None
-                } else if gated {
-                    parachute_core::presence::after_wake(text)
-                        .or_else(|| awake.lock().is_some_and(|d| d > now).then_some(text.as_str()))
-                } else {
-                    Some(text.as_str())
-                };
-                // One word ("pause", "back") is too easily overheard to act on before the phrase ends.
-                let phrase = |c: &&str| parachute_core::quick::normalize(c).contains(' ');
-                if let Some(command) = candidate.filter(|c| phrase(c) && core.quick_allowed() && parachute_core::quick::parse(c, None).is_some()) {
-                    let (command, early, weak) = (command.to_owned(), early.clone(), weak.clone());
-                    std::thread::spawn(move || {
-                        std::thread::sleep(EARLY_COMMAND_PAUSE);
-                        let Some(core) = weak.upgrade() else { return };
-                        {
-                            let mut e = early.lock();
-                            if e.0 != generation { return; }
-                            e.1 = Some(parachute_core::quick::normalize(&command));
-                        }
-                        core.try_quick(&command);
-                    });
-                }
-            }
+            // Whisper can revise words across snapshots. Only completed audio may act.
             if let VoiceEvent::Final(text) = ev {
-                let ran_early = { let mut e = early.lock(); e.0 += 1; e.1.take() };
-                let ran_early = |message: &str| ran_early.as_deref() == Some(parachute_core::quick::normalize(message).as_str());
                 if !core.is_ready() { return; }
                 if gated {
                     let mut until = awake.lock();
@@ -385,8 +349,8 @@ impl Core {
                         return;
                     }
                     let _ = core.app.emit("awake", true);
-                    if !message.is_empty() && !ran_early(message) { core.submit(message.to_owned()); }
-                } else if !ran_early(&text) {
+                    if !message.is_empty() { core.submit(message.to_owned()); }
+                } else {
                     core.submit(text);
                 }
             }

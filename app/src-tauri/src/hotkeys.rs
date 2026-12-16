@@ -72,7 +72,7 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
             }
         } else if core.ptt_held.swap(false, Ordering::SeqCst) && !core.settings.read().always_listening {
             // The final transcript arrives through the voice sink and is submitted there.
-            core.platform.voice.stop_listening();
+            core.platform.voice.finish_listening();
         }
     }
 }

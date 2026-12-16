@@ -42,7 +42,7 @@ pub struct Settings {
     pub mcp_allowed: Vec<String>,
     #[serde(skip)]
     pub recall: String,
-    /// Recognition language tag, e.g. "en-US", "pl-PL". Empty = system default.
+    /// Recognition language tag, e.g. "en-US", "pl-PL". Empty = automatic detection.
     pub speech_language: String,
     /// Global shortcuts (Tauri accelerator syntax).
     pub hotkey_toggle_window: String,

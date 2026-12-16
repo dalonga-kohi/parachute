@@ -134,13 +134,18 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
             <Switch checked={s.continuous_live} onCheckedChange={v => set("continuous_live", v)} />
           </Row>
           <p className="text-xs leading-5 text-muted-foreground">Keep sharing the mic and screen between Live requests for up to 10 minutes.</p>
+          <Row label="Speech language">
+            <Input className="w-28" placeholder="Auto" aria-label="Speech language"
+              value={s.speech_language} onChange={(e) => set("speech_language", e.target.value)} />
+          </Row>
+          <p className="text-xs leading-5 text-muted-foreground">Whisper runs locally. Leave blank for automatic detection or enter a language code like en, es or pl for faster commands. Restart after changing.</p>
           <Row label="Always listening">
             <Switch checked={s.always_listening} onCheckedChange={(v) => set("always_listening", v)} />
           </Row>
           <Row label="Require “Hey Parachute”">
             <Switch checked={s.wake_word} onCheckedChange={v => set("wake_word", v)} />
           </Row>
-          <p className="pb-3 text-xs leading-5 text-muted-foreground">With Always listening on, Windows recognizes the wake phrase. Follow-ups are accepted for 30 seconds. Say “go to sleep” to end early.</p>
+          <p className="pb-3 text-xs leading-5 text-muted-foreground">With Always listening on, Parachute listens for the wake phrase. Follow-ups are accepted for 30 seconds. Say “go to sleep” to end early.</p>
         </Section>
 
         <Section title="Control">

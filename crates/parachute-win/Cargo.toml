@@ -41,7 +41,6 @@ windows = { workspace = true, features = [
   "Globalization",
   "Media_Core",
   "Media_Playback",
-  "Media_SpeechRecognition",
   "Media_SpeechSynthesis",
   "Storage_Streams",
 ] }

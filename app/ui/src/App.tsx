@@ -223,6 +223,10 @@ export default function App() {
         if (ev.type === "listening") {
           setState((s) => (s ? { ...s, listening: ev.data } : s));
           if (!ev.data) { setPartial(""); setAwakeUntil(0); }
+        } else if (ev.type === "sound") {
+          setHeard(`[${ev.data}]`);
+          setPulse((n) => n + 1);
+          hudShow("you");
         } else if (ev.type === "partial") {
           setPartial(ev.data);
           if (ev.data && forUs(ev.data)) {
@@ -231,7 +235,7 @@ export default function App() {
           }
         } else if (ev.type === "final") {
           setPartial("");
-          if (ev.data && forUs(ev.data)) setHeard(ev.data);
+          if (ev.data && forUs(ev.data)) { setHeard(ev.data); hudShow("you"); }
         } else if (ev.type === "error") {
           setError(ev.data);
           hudShow("error");

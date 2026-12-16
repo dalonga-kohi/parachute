@@ -248,6 +248,7 @@ pub enum VoiceEvent {
     Listening(bool),
     /// Interim hypothesis (may change).
     Partial(String),
+    Sound(String),
     /// Final utterance text.
     Final(String),
     /// TTS started/stopped speaking.

@@ -1,6 +1,6 @@
 //! The computer-use agent loop.
 //!
-//! One turn = one Responses request. The model answers with tool calls in the `computer`
+//! One turn = one Responses request. The model answers with tool calls in the `parachute`
 //! namespace; `act` carries a whole batch of input steps so several actions cost a single
 //! round trip. After acting we wait for the screen to settle (frame-change based, not fixed
 //! sleeps, no pixel copies until it has settled), capture + encode a screenshot and the

@@ -4,10 +4,17 @@ A realtime computer-use agent for Windows. You sign in with your ChatGPT account
 
 For personal use.
 
-## Parachute 2.0
+## Parachute 2.3
+
+- **Offline voice commands.** The mic button, push-to-talk and Always listening use bundled [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with quantized multilingual Whisper Tiny. Audio stays on the PC in these modes. Commands are submitted as text. Live voice is separate.
+- **Language and speed.** Under Settings → Voice, leave Speech language blank for automatic detection across 99 languages. For faster short commands, enter a code such as `en`, `pl`, `es` or `ja` and restart. Recognition quality varies by language. The wake phrase and built-in shortcuts remain English. Local input pauses during spoken replies. Hold push-to-talk to interrupt a reply.
+- **Sound hints.** The HUD labels likely claps and finger snaps while the local mic is open. This experimental detector uses impulse duration and energy. Keyboard clicks and other sharp sounds can fool it. Sound labels never run commands.
+- **Message sending.** Custom tools now use the Parachute namespace to fix the reserved `computer.act` error.
+
+## Features
 
 - **Minimal HUD.** With the panel closed, Parachute is a blue blob at the top centre of the screen with a one-line prompt under it. The prompt shows what you are saying, the step in progress or the reply, one at a time, then fades after a few quiet seconds; hover the blob to bring it back. The blob changes with the app: calm when idle, swelling while you speak, swirling while it thinks and acts, pulsing while it talks, red on an error. Click the blob for the full panel; the blob at the top of the rail, or Esc, returns to the HUD. Drag the blob to move the HUD. Turn it off under Settings → Display → Minimal HUD to use the side rail instead. With the wake phrase, Parachute stays in the HUD.
-- **Presence.** The rail animates while listening and speaking. Under Settings → Voice, Expressive speech adjusts Windows speech pitch and pacing using SSML with plain synthesis fallback. Enable Always listening and Require “Hey Parachute” together for hands-free use. Say “Hey Parachute, open Calculator” or say the phrase alone to wake it (with the minimal HUD off, this opens the panel). Each recognized command opens a 30-second follow-up window. Say “go to sleep” to close the window. Recognition stays on until disabled. Windows dictation may use Microsoft online speech services. The phrase is matched in the app after transcription, not by an offline wake-word engine.
+- **Presence.** The rail animates while listening and speaking. Under Settings → Voice, Expressive speech adjusts Windows speech pitch and pacing using SSML with plain synthesis fallback. Enable Always listening and Require “Hey Parachute” together for hands-free use. Say “Hey Parachute, open Calculator” or say the phrase alone to wake it (with the minimal HUD off, this opens the panel). Each recognized command opens a 30-second follow-up window. Say “go to sleep” to close the window. Recognition stays on until disabled. The phrase is matched in the app after transcription, not by an offline wake-word engine.
 - **Memory.** Open Memory in the command panel. Set preferences, select or type a project name, add notes and enable Remember conversations. Save memory applies edits and resets the current in-memory conversation. With recall enabled, the most recent 40 successful task summaries and requests are retained across projects, including Live assistant messages in continuous mode. Live audio is never stored in the notebook. The active project’s notes, personal preferences and up to six matching exchanges seed new sessions. Select a project in recent exchanges to switch back, then save. Removing an exchange takes effect on save. Disabling recall preserves the notebook. Erase all removes it. The file is DPAPI encrypted for the Windows user and shared across Parachute logins within that Windows profile.
 - **Tools.** Open Tools for Windows shortcuts, media playback, VS Code and web, GitHub or Spotify searches. The model also has browser tab shortcuts for a focused browser. Search queries go to the corresponding website. VS Code requires its URL handler.
 - **MCP.** In Tools → MCP server enter a trusted absolute executable path, with one argument per line. For Node servers use node.exe and the server script path as the first argument. Discovery launches the program. Review tool names and enable only tools you trust the agent to invoke autonomously. Save permissions. To revoke access, switch off all approved tools and save. This client supports a single local stdio server with a fresh process per request, a 20-second timeout and first-page discovery. Server output may go to the model. Never store secrets in arguments. They are saved in settings.json.
@@ -18,9 +25,9 @@ Open the command panel and select **Screen 1** to see displays, their resolution
 
 ## Live voice (experimental)
 
-In Settings, save an OpenAI API key with access to `gpt-realtime-2.1`, enable **Use API key instead** and turn off **Always listening**. Open the command panel, select **Start live voice**, allow microphone access and wait for **Live · Listening**. The waveform tracks microphone volume from the same audio packets sent to Live. Windows speech recognition has a separate listening indicator. Speak a short task. Speak again to interrupt or redirect it. **Stop live voice**, closing the panel or **Ctrl+Alt+Q** ends the session. Sessions last at most ten minutes. With Continuous Live voice enabled, Parachute waits for new speech or typed guidance after each task. Microphone and screen sharing remain active between turns and API charges continue. With this setting off, Live ends after one task.
+In Settings, save an OpenAI API key with access to `gpt-realtime-2.1`, enable **Use API key instead** and turn off **Always listening**. Open the command panel, select **Start live voice**, allow microphone access and wait for **Live · Listening**. The waveform tracks microphone volume from the same audio packets sent to Live. Local recognition has a separate listening indicator. Speak a short task. Speak again to interrupt or redirect it. **Stop live voice**, closing the panel or **Ctrl+Alt+Q** ends the session. Sessions last at most ten minutes. With Continuous Live voice enabled, Parachute waits for new speech or typed guidance after each task. Microphone and screen sharing remain active between turns and API charges continue. With this setting off, Live ends after one task.
 
-Live voice sends microphone audio, screenshots of the selected monitor and the enabled UI Automation context to OpenAI. API charges apply, including audio and image usage. Keep sensitive windows off the shared monitor. The local microphone button and push-to-talk shortcut use Windows recognition outside Live mode.
+Live voice sends microphone audio, screenshots of the selected monitor and the enabled UI Automation context to OpenAI. API charges apply, including audio and image usage. Keep sensitive windows off the shared monitor. The local microphone button and push-to-talk shortcut use local Whisper recognition outside Live mode.
 
 One [Realtime WebSocket](https://developers.openai.com/api/docs/guides/realtime-conversations/) carries 50 ms audio packets, changed-screen previews at most once per second and tool calls. The agent sends a detailed control snapshot before the first decision and after actions requesting observation. Previews are individual JPEGs. A response already underway may only see them on the next turn. New speech interrupts pending work when detected. Input already sent to Windows cannot be undone. Live uses local speech synthesis for replies, and its realtime connection closes when the session ends.
 
@@ -34,7 +41,7 @@ Typed tasks and locally recognized speech use the Responses API through ChatGPT 
 - **Batched actions.** One model call can click, type and press keys in sequence. A key step can repeat up to 32 times, with cancellation checked between presses.
 - **One persistent WebSocket** to the Responses API, with incremental turns and mid-turn steering, so you can redirect the model while it works.
 - **Its own cursor.** The agent has a separate on-screen cursor. Your mouse is only borrowed for the instant of a real click, then put back.
-- **Local speech recognition** (Windows speech) for voice commands. Replies can be spoken aloud.
+- **Local speech recognition** (Whisper Tiny) for voice commands. Replies can be spoken aloud.
 
 The agent works on its own, with three ways for you to stay in charge:
 
@@ -76,11 +83,11 @@ Type or say a task. While the agent works, anything you send is added as guidanc
 - Screenshots and UI text go to OpenAI during tasks and throughout an active Live session. Requests are sent with `store: false`.
 - Parachute's own window and its overlay are excluded from screen capture, so the model never sees them.
 - Credentials and the optional API key are encrypted with Windows DPAPI under `%APPDATA%\Parachute`.
-- Speech recognition runs through Windows. Live voice sends microphone audio to OpenAI while active.
+- Local commands use offline speech recognition. Live voice sends microphone audio to OpenAI while active.
 
 ## Troubleshooting
 
-- **Voice doesn't start:** enable Windows Settings → Privacy & security → Speech → *Online speech recognition*, and allow microphone access for desktop apps.
+- **Voice doesn't start:** allow microphone access for desktop apps and check your default recording device. The x64 local decoder requires AVX2, FMA, F16C and BMI2.
 - **Blank window:** install or repair the Microsoft Edge WebView2 Runtime.
 - **"Plan usage is off":** you declined the permission during sign-in. Click Settings → Enable.
 - **Usage limit reached:** check https://chatgpt.com/settings/usage. If you added an OpenAI API key in Settings, you can switch to that instead.
@@ -88,7 +95,7 @@ Type or say a task. While the agent works, anything you send is added as guidanc
 
 ## Build from source
 
-Requirements: Windows 10 or 11, Rust (stable, MSVC), Node 22.
+Requirements: Windows 10 or 11, Rust (stable, MSVC x64), Node 22 and CMake 3.24+. The first build fetches pinned whisper.cpp sources and a checksum-verified 32 MB model. See [speech licenses](crates/parachute-win/speech/LICENSE.txt).
 
 ```powershell
 npm ci --prefix app

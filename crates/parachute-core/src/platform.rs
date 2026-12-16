@@ -108,6 +108,8 @@ pub trait Voice: Send + Sync {
     /// Start continuous recognition; emits Partial/Final events.
     fn start_listening(&self) -> Result<()>;
     fn stop_listening(&self);
+    /// End push-to-talk and decode buffered audio. Emergency stops discard it.
+    fn finish_listening(&self) { self.stop_listening(); }
     fn is_listening(&self) -> bool;
     /// Speak asynchronously, interrupting anything currently being spoken.
     fn speak(&self, text: &str) -> Result<()>;
