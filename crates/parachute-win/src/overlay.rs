@@ -36,7 +36,8 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, PostThreadMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, KillTimer,
+    PostThreadMessageW, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     RegisterClassExW, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
     UpdateLayeredWindow, HTTRANSPARENT, HWND_TOPMOST, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
     SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WDA_EXCLUDEFROMCAPTURE, WM_APP, WM_NCHITTEST, WM_QUIT, WM_TIMER, WNDCLASSEXW,
@@ -726,6 +727,8 @@ struct Renderer {
     border: [Layer; 4],
     text: TextCache,
     annos_visible_until_fade: bool,
+    /// Monitor size and strip thickness the border strips were last rasterized for.
+    border_drawn: Option<(i32, i32, i32)>,
 }
 
 /// Cursor layer geometry (logical units, multiplied by DPI scale).
@@ -982,7 +985,20 @@ impl Renderer {
             self.annos.hide();
             return;
         };
-        // Keep the surface reasonable even for wild coordinates.
+        // Only the visible desktop needs pixels: a full-screen shape or wild coordinates
+        // must not allocate (and clear, and present) a surface larger than the screens.
+        let desktop = unsafe {
+            Rect::new(
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        };
+        let Some(b) = (if desktop.is_empty() { Some(b) } else { b.intersect(&desktop) }) else {
+            self.annos.hide();
+            return;
+        };
         let b = Rect::new(b.x, b.y, b.w.min(16384), b.h.min(16384));
         if !self.annos.resize(b.w, b.h) {
             return;
@@ -1121,7 +1137,14 @@ impl Renderer {
         let t = (14.0 * scale).ceil() as i32;
         let since = (now - s.border_since).as_secs_f32();
         let breathe = 0.72 + 0.28 * ((since * std::f32::consts::TAU / 2.6).sin() * 0.5 + 0.5);
-        let peak = (200.0 * breathe) as u8;
+        // The gradient only depends on the strip sizes. Rasterize it once at full strength and
+        // animate the breathing through the layer's constant alpha (a uniform scale of the
+        // same pixels), so each frame only re-presents the existing bitmaps.
+        let peak = 200u8;
+        let alpha = (opacity * breathe * 255.0).round().clamp(0.0, 255.0) as u8;
+        let key = (mon.w, mon.h, t);
+        let redraw = self.border_drawn != Some(key);
+        self.border_drawn = Some(key);
         // (x, y, w, h, gradient start (edge) -> end (inward))
         let strips = [
             (mon.x, mon.y, mon.w, t, (0.0, 0.0), (0.0, t as f32)),
@@ -1131,6 +1154,11 @@ impl Renderer {
         ];
         for (layer, (x, y, w, h, g0, g1)) in self.border.iter_mut().zip(strips) {
             if !layer.resize(w, h) {
+                self.border_drawn = None;
+                continue;
+            }
+            if !redraw {
+                layer.present(x, y, alpha);
                 continue;
             }
             let Some(mut pm) = layer.canvas() else { continue };
@@ -1152,7 +1180,7 @@ impl Renderer {
                 }
             }
             drop(pm);
-            layer.present(x, y, (opacity * 255.0) as u8);
+            layer.present(x, y, alpha);
         }
     }
 
@@ -1222,7 +1250,7 @@ fn overlay_thread(rx: Receiver<Cmd>, ready: Sender<std::result::Result<u32, Stri
             let _ = ready.send(Err("could not create overlay windows".into()));
             return;
         };
-        let mut r = Renderer { cursor, annos, border: [b0, b1, b2, b3], text: TextCache::new(), annos_visible_until_fade: false };
+        let mut r = Renderer { cursor, annos, border: [b0, b1, b2, b3], text: TextCache::new(), annos_visible_until_fade: false, border_drawn: None };
         let mut scene = Scene::new();
         let _ = ready.send(Ok(GetCurrentThreadId()));
 

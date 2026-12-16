@@ -102,7 +102,8 @@ export const api = {
   listModels: () => invoke<ModelInfo[]>("list_models"),
   setModel: (model: string) => invoke<void>("set_model", { model }),
   liveTask: (id: string) => invoke<void>("live_task", { id }),
-  liveAudio: (id: string, pcm: number[]) => invoke<void>("live_audio", { id, pcm }),
+  // Raw IPC body: 2400 bytes per 50 ms instead of a JSON array of numbers.
+  liveAudio: (id: string, pcm: ArrayBuffer) => invoke<void>("live_audio", pcm, { headers: { "x-live-session": id } }),
   runTask: (text: string) => invoke<void>("run_task", { text }),
   steer: (text: string) => invoke<void>("steer", { text }),
   stop: () => invoke<void>("stop"),

@@ -114,6 +114,14 @@ impl Core {
         *self.notice.lock() = Some(text);
     }
 
+    /// Connect in the background so the next task starts without a handshake.
+    pub fn prewarm(&self) {
+        if self.is_ready() && !self.agent.is_running() && self.live.lock().is_none() {
+            let agent = self.agent.clone();
+            tauri::async_runtime::spawn(async move { agent.warm().await });
+        }
+    }
+
     pub fn is_ready(&self) -> bool {
         let s = self.settings.read();
         if s.use_api_key {
@@ -270,10 +278,7 @@ impl Core {
                 let _ = core.app.emit("voice", &ev);
             }
             if core.live.lock().is_some() { return; }
-            if matches!(ev, VoiceEvent::Listening(true)) && core.is_ready() {
-                let agent = core.agent.clone();
-                tauri::async_runtime::spawn(async move { agent.warm_voice().await });
-            }
+            if matches!(ev, VoiceEvent::Listening(true)) { core.prewarm(); }
             if let VoiceEvent::Final(text) = ev {
                 if !core.is_ready() { return; }
                 if gated {

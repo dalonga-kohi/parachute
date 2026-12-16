@@ -27,6 +27,16 @@ export default function App() {
   const [error, setError] = useState("");
   const [partial, setPartial] = useState("");
   const streaming = useRef(false);
+  // Tokens arrive one event at a time; render them at most once per frame.
+  const pendingDelta = useRef("");
+  const deltaFrame = useRef(0);
+  const flushDelta = useCallback(() => {
+    if (deltaFrame.current) cancelAnimationFrame(deltaFrame.current);
+    deltaFrame.current = 0;
+    const text = pendingDelta.current;
+    pendingDelta.current = "";
+    if (text) setNarration((cur) => cur + text);
+  }, []);
   const [phase, setPhase] = useState<"off" | "connecting" | "listening">("off");
   const live = phase !== "off";
   const levels = useRef<number[]>([]);
@@ -128,20 +138,25 @@ export default function App() {
           case "assistant_delta":
             if (!streaming.current) {
               streaming.current = true;
+              flushDelta();
               setNarration((cur) => {
                 if (cur) setPrevious(cur);
                 return ev.text;
               });
             } else {
-              setNarration((cur) => cur + ev.text);
+              pendingDelta.current += ev.text;
+              deltaFrame.current ||= requestAnimationFrame(flushDelta);
             }
             break;
           case "assistant_message":
             streaming.current = false;
+            pendingDelta.current = "";
+            flushDelta();
             pushNarration(ev.text);
             break;
           case "action_started":
             streaming.current = false;
+            flushDelta();
             setActivity("acting");
             setDetail(ev.summary);
             break;
@@ -154,6 +169,7 @@ export default function App() {
             break;
           case "run_finished":
             streaming.current = false;
+            flushDelta();
             setDetail("");
             setActivity(ev.ok ? "idle" : "error");
             if (ev.summary) pushNarration(ev.summary);
@@ -172,8 +188,11 @@ export default function App() {
         else if (ev.type === "error") setError(ev.data);
       }),
     ];
-    return () => subs.forEach((p) => p.then((u) => u()));
-  }, [refresh, pushNarration]);
+    return () => {
+      subs.forEach((p) => p.then((u) => u()));
+      cancelAnimationFrame(deltaFrame.current);
+    };
+  }, [refresh, pushNarration, flushDelta]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -215,11 +234,11 @@ export default function App() {
       >
         <div
           className={cn(
-            "glass grain relative min-w-0 flex-1 overflow-hidden rounded-[28px] transition-[opacity,transform] duration-300 ease-out",
+            "glass grain relative min-w-0 flex-1 overflow-hidden rounded-[28px] transition-[opacity,transform,visibility] duration-300 ease-out",
             layout === "settings" ? "h-full" : "max-h-full overflow-y-auto",
             panelOpen
               ? "translate-x-0 opacity-100"
-              : cn("pointer-events-none opacity-0", left ? "-translate-x-6" : "translate-x-6"),
+              : cn("pointer-events-none invisible opacity-0", left ? "-translate-x-6" : "translate-x-6"),
           )}
           aria-hidden={!panelOpen}
         >

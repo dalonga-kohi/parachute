@@ -35,7 +35,7 @@ export async function microphone(signal: AbortSignal, fail: (error: unknown) => 
     level(Math.sqrt(energy / samples.length) / 32768);
     if (++pending > 10) return fail(new Error("Microphone stream stalled"));
     queue = queue.then(async () => {
-      if (!signal.aborted) await api.liveAudio(id, Array.from(new Uint8Array(data)));
+      if (!signal.aborted) await api.liveAudio(id, data);
     }).catch(fail).finally(() => { pending--; });
   };
   return { id, start: () => { if (!signal.aborted) source.connect(node); } };

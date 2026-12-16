@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Loader2, Mic, Monitor } from "lucide-react";
 import { api, errText, type ScreenInfo } from "@/lib/api";
 import { Select, SelectContent, SelectItem, SelectTrigger } from "./ui/select";
@@ -14,17 +14,31 @@ export interface CaptureProps {
   levels: RefObject<number[]>;
 }
 
+const BARS = 16;
+
+// Animates bar heights directly, without a React render per audio packet.
 function Waveform({ levels }: Pick<CaptureProps, "levels">) {
-  const [bars, setBars] = useState<number[]>([]);
+  const root = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    const timer = window.setInterval(() => setBars([...levels.current]), 50);
-    return () => clearInterval(timer);
+    let frame = 0;
+    const draw = () => {
+      const bars = root.current?.children;
+      if (bars) {
+        const values = levels.current;
+        for (let i = 0; i < bars.length; i++) {
+          const rms = values[i] ?? 0;
+          (bars[i] as HTMLElement).style.height = `${3 + 17 * Math.min(1, Math.sqrt(rms * 5))}px`;
+        }
+      }
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
   }, [levels]);
   return (
-    <span aria-hidden className="flex h-5 items-center gap-[2px] motion-reduce:hidden">
-      {bars.map((rms, i) => (
-        <span key={i} className="w-[3px] rounded-full bg-current transition-[height] duration-75"
-          style={{ height: 3 + 17 * Math.min(1, Math.sqrt(rms * 5)) }} />
+    <span ref={root} aria-hidden className="flex h-5 items-center gap-[2px] motion-reduce:hidden">
+      {Array.from({ length: BARS }, (_, i) => (
+        <span key={i} className="h-[3px] w-[3px] rounded-full bg-current transition-[height] duration-75" />
       ))}
     </span>
   );
@@ -39,12 +53,12 @@ export function CaptureRow(p: CaptureProps & { live: boolean; ready: boolean }) 
       if (current) { setScreens(items); setError(""); }
     }).catch((e) => { if (current) setError(errText(e)); });
     refresh();
+    // Displays change rarely; refreshing on focus is enough. Resizing the window
+    // (every panel or settings switch) must not re-enumerate the GPU outputs.
     window.addEventListener("focus", refresh);
-    window.addEventListener("resize", refresh);
     return () => {
       current = false;
       window.removeEventListener("focus", refresh);
-      window.removeEventListener("resize", refresh);
     };
   }, []);
   const available = screens.some(s => s.index === p.monitor);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ChevronLeft } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -39,6 +39,9 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
   const s = state.settings;
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => onSave({ ...s, [k]: v });
   const [key, setKey] = useState("");
+  // Track the slider locally and save once on release, not on every step.
+  const [edge, setEdge] = useState(s.max_image_edge);
+  useEffect(() => setEdge(s.max_image_edge), [s.max_image_edge]);
 
   return (
     <div className="flex h-full flex-col">
@@ -140,14 +143,15 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
           <div className="flex flex-col gap-3 py-3">
             <div className="flex items-center justify-between text-sm text-white/80">
               <span>Detail</span>
-              <span className="text-xs text-white/40">{s.max_image_edge}px</span>
+              <span className="text-xs text-white/40">{edge}px</span>
             </div>
             <Slider
               min={960}
               max={2048}
               step={32}
-              value={[s.max_image_edge]}
-              onValueChange={([v]) => set("max_image_edge", v)}
+              value={[edge]}
+              onValueChange={([v]) => setEdge(v)}
+              onValueCommit={([v]) => { if (v !== s.max_image_edge) set("max_image_edge", v); }}
               aria-label="Screenshot size"
             />
           </div>

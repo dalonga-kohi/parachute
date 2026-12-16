@@ -260,6 +260,7 @@ pub(crate) fn set_layout(app: &AppHandle, core: &Arc<Core>, layout: &str) {
     }
     *core.layout.lock() = layout.to_string();
     let _ = app.emit("layout", layout);
+    if layout == "panel" { core.prewarm(); }
 }
 
 pub fn focus_main(app: &AppHandle) {

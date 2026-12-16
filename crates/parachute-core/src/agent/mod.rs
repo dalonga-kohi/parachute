@@ -195,9 +195,10 @@ impl Agent {
         *self.conv.lock() = Conversation::default();
     }
 
-    /// Open the transport during local speech recognition. No audio, partial
-    /// transcript, screenshot or model request is sent by this warm-up.
-    pub async fn warm_voice(&self) {
+    /// Open the transport ahead of a likely task (panel opened, speech started), so the
+    /// first request skips the token refresh and handshake. No audio, transcript,
+    /// screenshot or model request is sent by this warm-up.
+    pub async fn warm(&self) {
         let prefer_ws = self.settings.read().prefer_websocket;
         if prefer_ws && !self.is_running() {
             let _ = self.session(true).await;
@@ -601,8 +602,9 @@ impl Run<'_> {
                     bail!("connection closed before the response finished");
                 }
                 StreamEv::Event(Some(Err(e))) => return Err(e),
-                StreamEv::Event(Some(Ok(ev))) => {
-                    let ty = ev.get("type").and_then(Value::as_str).unwrap_or("");
+                StreamEv::Event(Some(Ok(mut ev))) => {
+                    let ty = ev.get("type").and_then(Value::as_str).unwrap_or("").to_owned();
+                    let ty = ty.as_str();
                     if first_ms.is_none()
                         && (ty.ends_with(".delta") || ty == "response.output_item.added")
                     {
@@ -637,10 +639,10 @@ impl Run<'_> {
                             }
                         }
                         "response.completed" | "response.incomplete" => {
-                            let resp = ev.get("response").cloned().unwrap_or(Value::Null);
+                            let mut resp = ev.get_mut("response").map(Value::take).unwrap_or(Value::Null);
                             let steered = ty == "response.incomplete"
                                 && resp.pointer("/incomplete_details/reason").and_then(Value::as_str) == Some("steered");
-                            self.absorb_response(&resp, &mut calls, &accepted_steers);
+                            self.absorb_response(&mut resp, &mut calls, &accepted_steers);
                             accepted_steers.clear();
                             finished = true;
                             if steered {
@@ -687,8 +689,11 @@ impl Run<'_> {
     }
 
     /// Record a finished response: outputs into history, chain bookkeeping, usage, tool calls.
-    fn absorb_response(&mut self, resp: &Value, calls: &mut Vec<ToolCall>, accepted_steers: &[String]) {
-        let outputs = resp.get("output").and_then(Value::as_array).cloned().unwrap_or_default();
+    fn absorb_response(&mut self, resp: &mut Value, calls: &mut Vec<ToolCall>, accepted_steers: &[String]) {
+        let outputs = match resp.get_mut("output").map(Value::take) {
+            Some(Value::Array(items)) => items,
+            _ => Vec::new(),
+        };
         {
             let mut conv = self.agent.conv.lock();
             for s in accepted_steers {

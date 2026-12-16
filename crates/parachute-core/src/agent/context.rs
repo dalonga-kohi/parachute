@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 
 pub const MAX_ELEMENT_LINES: usize = 250;
 pub const OMITTED_IMAGE: &str = "[older screenshot omitted]";
+pub const OMITTED_ELEMENTS: &str = "[older element list omitted]";
+const ELEMENTS_HEADER: &str = "\nElements (id role name @x,y wxh):";
 
 /// Reuse the encoded pixels only. UI elements and steering text stay live.
 /// A monitor switch can recycle sequence numbers, so compare allocation identity.
@@ -117,7 +119,7 @@ pub fn describe(
             }
         }
         if lines > 0 {
-            text.push_str("\nElements (id role name @x,y wxh):");
+            text.push_str(ELEMENTS_HEADER);
             text.push_str(&list);
             if count > lines || snap.truncated {
                 text.push_str("\n(element list truncated)");
@@ -200,12 +202,52 @@ pub fn prune_images(history: &mut [Value], keep: usize) {
         seen += 1;
         if seen > keep {
             for p in content.iter_mut() {
-                if p.get("type").and_then(Value::as_str) == Some("input_image") {
-                    *p = json!({"type": "input_text", "text": OMITTED_IMAGE});
+                match p.get("type").and_then(Value::as_str) {
+                    Some("input_image") => *p = json!({"type": "input_text", "text": OMITTED_IMAGE}),
+                    // The element list describes a screenshot that is no longer sent, and its
+                    // ids are stale. Dropping it keeps replayed history from growing per step.
+                    Some("input_text") => {
+                        if let Some(Value::String(t)) = p.get_mut("text") {
+                            if let Some(short) = strip_element_list(t) {
+                                *t = short;
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
     }
+}
+
+/// Replace the element lines written by `describe`, keeping the text before and after them.
+fn strip_element_list(text: &str) -> Option<String> {
+    let start = text.find(ELEMENTS_HEADER)?;
+    let rest = &text[start + ELEMENTS_HEADER.len()..];
+    let mut end = rest.len();
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        let body = line.trim_start_matches('\n');
+        let is_element = body.strip_prefix('e').is_some_and(|r| {
+            let digits = r.bytes().take_while(u8::is_ascii_digit).count();
+            digits > 0 && r.as_bytes().get(digits) == Some(&b' ')
+        });
+        if !(is_element || body.trim_end() == "(element list truncated)" || body.is_empty()) {
+            end = offset;
+            break;
+        }
+        offset += line.len();
+    }
+    let tail = rest[end..].trim_start_matches('\n');
+    let mut out = String::with_capacity(start + OMITTED_ELEMENTS.len() + tail.len() + 2);
+    out.push_str(&text[..start]);
+    out.push('\n');
+    out.push_str(OMITTED_ELEMENTS);
+    if !tail.is_empty() {
+        out.push('\n');
+        out.push_str(tail);
+    }
+    Some(out)
 }
 
 /// Drop the oldest items so history stays bounded, never starting on an orphaned
@@ -275,6 +317,22 @@ mod tests {
         assert_eq!(h[0]["content"][1]["text"], OMITTED_IMAGE);
         assert_eq!(h[2]["content"][1]["type"], "input_image");
         assert_eq!(h[3]["content"][1]["type"], "input_image");
+    }
+
+    #[test]
+    fn pruning_drops_stale_element_lists_but_keeps_other_text() {
+        let obs = |n: u32| json!({"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": format!("User: go\n\nScreen 10x10.{ELEMENTS_HEADER}\ne1 button \"A\" @1,1 2x2\ne12 edit \"B\" @3,3 4x4 [x]\n(element list truncated)\nNo change. {n}")},
+            {"type": "input_image", "image_url": "data:x", "detail": "original"}]});
+        let mut h = vec![obs(1), obs(2)];
+        prune_images(&mut h, 1);
+        assert_eq!(h[0]["content"][0]["text"], format!("User: go\n\nScreen 10x10.\n{OMITTED_ELEMENTS}\nNo change. 1"));
+        assert!(h[1]["content"][0]["text"].as_str().unwrap().contains("e12 edit"));
+        // Pruning again is a no-op.
+        let before = h.clone();
+        prune_images(&mut h, 1);
+        assert_eq!(h, before);
+        assert_eq!(strip_element_list(&format!("S.{ELEMENTS_HEADER}\ne1 a \"\" @0,0 1x1")).unwrap(), format!("S.\n{OMITTED_ELEMENTS}"));
     }
 
     #[test]

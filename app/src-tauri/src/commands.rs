@@ -113,13 +113,18 @@ pub async fn live_task(core: Core_<'_>, id: String) -> Res<()> {
     Ok(())
 }
 
+/// Takes the PCM packet as a raw IPC body, with the session id in a header.
 #[tauri::command]
-pub fn live_audio(core: Core_<'_>, id: String, pcm: Vec<u8>) -> Res<()> {
+pub fn live_audio(core: Core_<'_>, request: tauri::ipc::Request<'_>) -> Res<()> {
+    let tauri::ipc::InvokeBody::Raw(pcm) = request.body() else {
+        return Err("Expected raw PCM".into());
+    };
     if pcm.len() != 2400 { return Err("Expected 50 ms of mono PCM".into()); }
+    let id = request.headers().get("x-live-session").and_then(|v| v.to_str().ok()).ok_or("Missing Live session")?;
     let live = core.live.lock();
-    let (_, tx) = live.as_ref().filter(|(session, _)| session == &id)
+    let (_, tx) = live.as_ref().filter(|(session, _)| session == id)
         .ok_or("Live session ended")?;
-    tx.try_send(pcm).map_err(|_| "Live audio stalled or stopped".into())
+    tx.try_send(pcm.clone()).map_err(|_| "Live audio stalled or stopped".into())
 }
 
 #[tauri::command]
@@ -182,7 +187,14 @@ pub async fn save_settings(app: AppHandle, core: Core_<'_>, settings: Settings) 
         core.models.write().clear();
         core.rebuild_client();
         if core.is_ready() {
-            let _ = core.refresh_models().await;
+            // The model list is a network call; answer the toggle now and update when it lands.
+            let core = core.inner().clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(e) = core.refresh_models().await {
+                    tracing::warn!("model list: {e:#}");
+                }
+                core.emit_state();
+            });
         }
     }
     if old.always_listening != settings.always_listening {
@@ -241,6 +253,7 @@ pub async fn voice_stop(core: Core_<'_>) -> Res<()> {
 #[tauri::command]
 pub async fn set_layout(app: AppHandle, core: Core_<'_>, layout: String) -> Res<()> {
     window::apply_layout(&app, &layout).map_err(err)?;
+    if layout == "panel" { core.prewarm(); }
     *core.layout.lock() = layout;
     Ok(())
 }
