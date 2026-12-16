@@ -46,6 +46,7 @@ enum Cmd {
 struct Shared {
     sink: Mutex<Option<VoiceSink>>,
     listening: AtomicBool,
+    expressive: AtomicBool,
     speaking: AtomicBool,
     /// Consecutive failed sessions; stops auto-restart loops.
     failures: AtomicU32,
@@ -71,6 +72,7 @@ impl WinVoice {
         let shared = Arc::new(Shared {
             sink: Mutex::new(None),
             listening: AtomicBool::new(false),
+            expressive: AtomicBool::new(true),
             speaking: AtomicBool::new(false),
             failures: AtomicU32::new(0),
         });
@@ -108,6 +110,9 @@ impl Voice for WinVoice {
             return Ok(());
         }
         self.tx.send(Cmd::Speak(text.to_string())).map_err(|_| anyhow::anyhow!("voice thread stopped"))
+    }
+    fn set_expressive(&self, enabled: bool) {
+        self.shared.expressive.store(enabled, Ordering::SeqCst);
     }
     fn stop_speaking(&self) {
         let _ = self.tx.send(Cmd::StopSpeaking);
@@ -368,7 +373,25 @@ fn make_tts(lang: &str, shared: &Arc<Shared>) -> windows::core::Result<Tts> {
 
 fn speak(tts: &Tts, text: &str, shared: &Arc<Shared>) -> windows::core::Result<()> {
     let _ = tts.player.Pause();
-    let stream = tts.synth.SynthesizeTextToStreamAsync(&HSTRING::from(text))?.join()?;
+    let plain = || tts.synth.SynthesizeTextToStreamAsync(&HSTRING::from(text))?.join();
+    let stream = if shared.expressive.load(Ordering::SeqCst) {
+        let lang = tts.synth.Voice()?.Language()?;
+        let mut markup = format!(r#"<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{lang}">"#);
+        for sentence in text.split_inclusive(['.', '!', '?', '\n']) {
+            let (pitch, rate) = match sentence.trim_end().chars().last() {
+                Some('?') => ("+10%", "-5%"),
+                Some('!') => ("+7%", "+6%"),
+                _ => ("+0%", "-2%"),
+            };
+            let safe = sentence.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+            markup.push_str(&format!(r#"<prosody pitch="{pitch}" rate="{rate}">{safe}</prosody>"#));
+        }
+        markup.push_str("</speak>");
+        tts.synth.SynthesizeSsmlToStreamAsync(&HSTRING::from(markup))
+            .and_then(|op| op.join()).or_else(|_| plain())?
+    } else {
+        plain()?
+    };
     let content_type = stream.ContentType()?;
     let source = MediaSource::CreateFromStream(&stream, &content_type)?;
     tts.player.SetSource(&source)?;

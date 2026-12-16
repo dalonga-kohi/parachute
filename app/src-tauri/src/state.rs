@@ -43,6 +43,7 @@ pub struct Core {
     /// Push-to-talk key currently held.
     pub ptt_held: AtomicBool,
     pub live: Mutex<Option<(String, tokio::sync::mpsc::Sender<Vec<u8>>)>>,
+    pub memory: Mutex<crate::memory::Notebook>,
     pub layout: Mutex<String>,
     notice: Mutex<Option<String>>,
 }
@@ -69,7 +70,13 @@ impl Core {
         let client = ModelClient::new(auth.clone(), settings.use_api_key);
         let agent = Agent::new(platform.clone(), client.clone(), settings.clone());
 
+        platform.voice.set_expressive(settings.expressive_voice);
+        let memory = crate::memory::Notebook::load().unwrap_or_else(|e| {
+            notice = Some(format!("Could not restore memory: {e}"));
+            Default::default()
+        });
         let core = Arc::new(Self {
+            memory: Mutex::new(memory),
             app,
             settings: RwLock::new(settings),
             platform,
@@ -172,6 +179,7 @@ impl Core {
         if let Err(e) = snapshot.save() {
             tracing::warn!("save settings: {e:#}");
         }
+        self.platform.voice.set_expressive(snapshot.expressive_voice);
         self.agent.update_settings(snapshot);
     }
 
@@ -192,8 +200,21 @@ impl Core {
     pub async fn run(self: Arc<Self>, task: String, audio: Option<tokio::sync::mpsc::Receiver<Vec<u8>>>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let app = self.app.clone();
+        let owner = self.clone();
+        let live = audio.is_some();
+        let request = if live { "Live voice".to_string() } else { task.clone() };
         let forward = tauri::async_runtime::spawn(async move {
             while let Some(ev) = rx.recv().await {
+                let reply = match &ev {
+                    AgentEvent::RunFinished { ok: true, summary, .. } => Some(summary),
+                    AgentEvent::AssistantMessage { text } if live && owner.settings.read().continuous_live => Some(text),
+                    _ => None,
+                };
+                if let Some(reply) = reply {
+                    if let Err(e) = owner.memory.lock().record(&request, reply) {
+                        owner.set_notice(format!("Could not save memory: {e}"));
+                    }
+                }
                 let _ = app.emit("agent", &ev);
             }
         });
@@ -203,6 +224,9 @@ impl Core {
                 let _ = tx.send(AgentEvent::Error { message: format!("Couldn't load models: {e}") });
             }
         }
+        let mut settings = self.settings.read().clone();
+        settings.recall = self.memory.lock().context();
+        self.agent.update_settings(settings);
         let result = match audio {
             Some(audio) => self.agent.run_live(tx.clone(), audio).await,
             None => self.agent.run(task, tx.clone()).await,
@@ -228,8 +252,18 @@ impl Core {
 
     fn install_voice_sink(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
+        let awake = Mutex::new(None::<std::time::Instant>);
+        let speaking = AtomicBool::new(false);
         self.platform.voice.set_sink(Arc::new(move |ev: VoiceEvent| {
             let Some(core) = weak.upgrade() else { return };
+            if let VoiceEvent::Speaking(value) = &ev {
+                speaking.store(*value, Ordering::SeqCst);
+            }
+            let gated = {
+                let s = core.settings.read();
+                s.always_listening && s.wake_word && !core.ptt_held.load(Ordering::SeqCst)
+            };
+            if gated && matches!(&ev, VoiceEvent::Partial(_)) { return; }
             let _ = core.app.emit("voice", &ev);
             if core.live.lock().is_some() { return; }
             if matches!(ev, VoiceEvent::Listening(true)) && core.is_ready() {
@@ -237,7 +271,30 @@ impl Core {
                 tauri::async_runtime::spawn(async move { agent.warm_voice().await });
             }
             if let VoiceEvent::Final(text) = ev {
-                core.submit(text);
+                if !core.is_ready() { return; }
+                if gated {
+                    let mut until = awake.lock();
+                    let now = std::time::Instant::now();
+                    let command = parachute_core::presence::after_wake(&text);
+                    if command.is_none() && (speaking.load(Ordering::SeqCst)
+                        || !until.is_some_and(|deadline| deadline > now)) { return; }
+                    *until = Some(now + std::time::Duration::from_secs(30));
+                    let message = command.unwrap_or(&text);
+                    if command.is_some() {
+                        core.platform.voice.stop_speaking();
+                        crate::window::set_layout(&core.app, &core, "panel");
+                        crate::window::focus_main(&core.app);
+                    }
+                    if message.eq_ignore_ascii_case("go to sleep") {
+                        *until = None;
+                        let _ = core.app.emit("awake", false);
+                        return;
+                    }
+                    let _ = core.app.emit("awake", true);
+                    if !message.is_empty() { core.submit(message.to_owned()); }
+                } else {
+                    core.submit(text);
+                }
             }
         }));
     }

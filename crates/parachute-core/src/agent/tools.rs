@@ -17,7 +17,7 @@ pub fn tool_schema() -> Value {
         "properties": {
             "do": {"type": "string", "enum": [
                 "click", "click_element", "move", "hover", "drag", "scroll", "type", "set_value",
-                "key", "scroll_into_view", "focus_element", "focus_window", "launch", "wait"
+                "key", "scroll_into_view", "focus_element", "focus_window", "launch", "wait", "shortcut"
             ]},
             "x": xy, "y": xy,
             "button": {"type": "string", "enum": ["left", "right", "middle"]},
@@ -30,7 +30,7 @@ pub fn tool_schema() -> Value {
             "keys": {"type": "array", "items": {"type": "string"}, "description": "chord, e.g. [\"ctrl\",\"l\"], [\"enter\"], [\"win\",\"r\"]"},
             "repeat": {"type": "integer", "minimum": 1, "maximum": 32, "description": "key step only, e.g. Tab 4 times to navigate a form"},
             "hwnd": {"type": "integer"},
-            "target": {"type": "string", "description": "app name, path, URL or ms-settings: URI"},
+            "target": {"type": "string", "description": "app name, path, URL or ms-settings: URI. For shortcut use files, calculator, settings, display, sound, task_manager, mute, louder, quieter, play_pause, next_track, github, web_search, github_search, spotify_search, vscode, new_tab, reopen_tab or next_tab. Searches use text. Tab shortcuts require a focused browser."},
             "args": {"type": "string"},
             "ms": {"type": "integer", "minimum": 0, "maximum": 10000}
         },
@@ -336,6 +336,12 @@ pub fn plan_step(
             p.action = Some(Action::FocusWindow { hwnd });
             p.caption = "Switching window";
         }
+        "shortcut" => {
+            let target = string(step, "target")?;
+            p.action = Some(shortcut(target, step.get("text").and_then(Value::as_str))?);
+            p.summary = target.replace('_', " ");
+            p.caption = "Shortcut";
+        }
         "launch" => {
             let target = string(step, "target")?;
             let args = step.get("args").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
@@ -545,4 +551,50 @@ mod tests {
         assert!(matches!(a[0].shape, Shape::Box { rect } if rect.w == 100 && rect.h == 40));
         assert!(matches!(a[1].shape, Shape::Circle { radius: 20, .. }));
     }
+}
+
+pub fn shortcut(target: &str, query: Option<&str>) -> Result<Action> {
+    let keys = |names: &[&str]| Action::KeyCombo { keys: names.iter().map(|s| s.to_string()).collect() };
+    let launch = |target: &str| Action::Launch { target: target.into(), args: None };
+    Ok(match target {
+        "files" => launch("explorer.exe"),
+        "calculator" => launch("calc.exe"),
+        "settings" => launch("ms-settings:"),
+        "display" => launch("ms-settings:display"),
+        "sound" => launch("ms-settings:sound"),
+        "task_manager" => launch("taskmgr.exe"),
+        "mute" => keys(&["mute"]),
+        "louder" => keys(&["volumeup"]),
+        "quieter" => keys(&["volumedown"]),
+        "play_pause" => keys(&["playpause"]),
+        "next_track" => keys(&["nexttrack"]),
+        "new_tab" => keys(&["ctrl","t"]),
+        "reopen_tab" => keys(&["ctrl","shift","t"]),
+        "next_tab" => keys(&["ctrl","tab"]),
+        "github" => launch("https://github.com/"),
+        "vscode" => launch("vscode://"),
+        "web_search" | "github_search" | "spotify_search" => {
+            let text = query.map(str::trim).filter(|s| !s.is_empty()).ok_or_else(|| anyhow!("Missing search text"))?;
+            let base = match target {
+                "github_search" => "https://github.com/search",
+                "spotify_search" => "https://open.spotify.com/search",
+                _ => "https://www.google.com/search",
+            };
+            let mut url = url::Url::parse(base)?;
+            if target == "spotify_search" {
+                url.path_segments_mut().unwrap().push(text);
+            } else {
+                url.query_pairs_mut().append_pair("q", text);
+            }
+            launch(url.as_str())
+        }
+        _ => bail!("Unknown shortcut"),
+    })
+}
+
+#[test]
+fn shortcuts_keep_queries_as_data() {
+    assert!(shortcut("arbitrary", None).is_err());
+    let Action::Launch { target, .. } = shortcut("github_search", Some("a&b")).unwrap() else { panic!() };
+    assert_eq!(target, "https://github.com/search?q=a%26b");
 }

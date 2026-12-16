@@ -250,3 +250,20 @@ pub async fn hide_window(app: AppHandle) -> Res<()> {
     window::hide_main(&app);
     Ok(())
 }
+
+#[tauri::command]
+pub async fn discover_mcp(executable: String, args: Vec<String>) -> Res<Vec<String>> {
+    let settings = Settings { mcp_executable: executable, mcp_args: args, ..Default::default() };
+    let result = parachute_core::mcp::exchange(&settings, "", "{}").await.map_err(err)?;
+    let tools = result["tools"].as_array().ok_or("Missing MCP tool list")?;
+    Ok(tools.iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect())
+}
+
+#[tauri::command]
+pub async fn shortcut(core: Core_<'_>, target: String, query: String) -> Res<()> {
+    if core.agent.is_running() { return Err("Finish the current task first".into()); }
+    let action = parachute_core::agent::shortcut(&target, Some(&query)).map_err(err)?;
+    let input = core.platform.input.clone();
+    let result = tokio::task::spawn_blocking(move || input.execute(&action)).await.map_err(err)?.map_err(err)?;
+    if result.ok { Ok(()) } else { Err(result.note) }
+}

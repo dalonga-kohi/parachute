@@ -50,3 +50,11 @@ pub fn platform(settings: &Settings) -> Result<Platform> {
 pub fn platform(_settings: &Settings) -> Result<Platform> {
     Ok(parachute_core::platform::null::platform())
 }
+
+/// Fail closed even when desktop initialization fell back to the null platform.
+pub fn memory_cipher() -> Result<Box<dyn parachute_core::platform::SecretProtector>> {
+    #[cfg(windows)]
+    { Ok(Box::new(secrets::Dpapi)) }
+    #[cfg(not(windows))]
+    { anyhow::bail!("Windows account encryption unavailable") }
+}

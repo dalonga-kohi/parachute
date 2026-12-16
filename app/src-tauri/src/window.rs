@@ -254,7 +254,7 @@ pub fn toggle(app: &AppHandle, core: &Arc<Core>) {
     }
 }
 
-fn set_layout(app: &AppHandle, core: &Arc<Core>, layout: &str) {
+pub(crate) fn set_layout(app: &AppHandle, core: &Arc<Core>, layout: &str) {
     if let Err(e) = apply_layout(app, layout) {
         tracing::warn!("layout: {e:#}");
     }

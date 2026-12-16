@@ -100,6 +100,7 @@ pub trait Voice: Send + Sync {
     fn is_listening(&self) -> bool;
     /// Speak asynchronously, interrupting anything currently being spoken.
     fn speak(&self, text: &str) -> Result<()>;
+    fn set_expressive(&self, _enabled: bool) {}
     fn stop_speaking(&self);
 }
 

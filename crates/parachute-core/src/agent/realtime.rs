@@ -11,9 +11,9 @@ use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 const URL: &str = "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1";
 const LIVE_LIMIT: Duration = Duration::from_secs(600);
 
-fn configure() -> Value {
+fn configure(settings: &Settings) -> Value {
     // Realtime accepts a flat function list, unlike the Responses namespace.
-    let mut schema = tool_schema();
+    let mut schema = crate::mcp::schema(settings);
     let tools = schema["tools"].take();
     let instructions = format!(
         "{INSTRUCTIONS}\nUse the flat tool names. Follow the user's spoken or typed task. \
@@ -158,7 +158,7 @@ impl Run<'_> {
         mut audio: mpsc::Receiver<Vec<u8>>,
     ) -> Result<(String, bool)> {
         socket
-            .send(Message::Text(configure().to_string().into()))
+            .send(Message::Text(configure(&self.settings).to_string().into()))
             .await?;
         let (mut sink, mut stream) = socket.split();
         let (send, mut outbound) = mpsc::channel::<Value>(8);
@@ -233,6 +233,9 @@ impl Run<'_> {
         };
         let work = async {
             tokio::time::timeout(Duration::from_secs(10), configured).await??;
+            if !self.settings.recall.is_empty() {
+                link.send.send(item(user_text(&self.settings.recall))).await?;
+            }
             self.emit(AgentEvent::LiveReady);
             self.emit(AgentEvent::Status {
                 text: "Live · listening".into(),
@@ -253,6 +256,7 @@ impl Run<'_> {
     async fn live_turns(&mut self, mut link: Link) -> Result<(String, bool)> {
         // Do not create a response for silence or for screen changes alone.
         let mut typed = false;
+        let mut completed_generation = 0;
         let mut seen_calls = std::collections::HashSet::new();
         let mut watched = None;
         let mut need_snapshot = true;
@@ -262,13 +266,13 @@ impl Run<'_> {
             typed |= !self.pending_steers.is_empty();
             let generation = loop {
                 let s = *link.speech.borrow_and_update();
-                if !s.speaking && (s.generation > 0 || typed) {
+                if !s.speaking && (s.generation > completed_generation || typed) {
                     break s.generation;
                 }
                 tokio::select! {
                     r = link.speech.changed() => r?,
                     Some(t) = self.steer_rx.recv() => { self.pending_steers.push(t); typed = true; }
-                    _ = tokio::time::sleep(STREAM_IDLE) => bail!("Live listening timed out"),
+                    _ = tokio::time::sleep(STREAM_IDLE), if !self.settings.continuous_live => bail!("Live listening timed out"),
                 }
             };
             let t_obs = Instant::now();
@@ -340,7 +344,15 @@ impl Run<'_> {
                 if self.settings.voice_replies {
                     let _ = self.platform().voice.speak(&text);
                 }
-                return Ok((text, true));
+                if !self.settings.continuous_live {
+                    return Ok((text, true));
+                }
+                self.emit(AgentEvent::AssistantMessage { text });
+                self.emit(AgentEvent::Status { text: "Live · listening".into() });
+                typed = false;
+                completed_generation = generation;
+                need_snapshot = true;
+                continue;
             }
             let started = Instant::now();
             let mut done = None;
@@ -390,7 +402,15 @@ impl Run<'_> {
             });
             if let Some(summary) = done {
                 if link.speech.borrow().generation == generation {
-                    return Ok((summary, true));
+                    if !self.settings.continuous_live {
+                        return Ok((summary, true));
+                    }
+                    self.emit(AgentEvent::AssistantMessage { text: summary });
+                    self.emit(AgentEvent::Status { text: "Live · listening".into() });
+                    typed = false;
+                    completed_generation = generation;
+                    need_snapshot = true;
+                    watched = None;
                 }
             }
         }

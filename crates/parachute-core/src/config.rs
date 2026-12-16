@@ -34,6 +34,14 @@ pub struct Settings {
     pub voice_replies: bool,
     /// Keep listening for voice commands continuously (otherwise push-to-talk).
     pub always_listening: bool,
+    pub wake_word: bool,
+    pub continuous_live: bool,
+    pub expressive_voice: bool,
+    pub mcp_executable: String,
+    pub mcp_args: Vec<String>,
+    pub mcp_allowed: Vec<String>,
+    #[serde(skip)]
+    pub recall: String,
     /// Recognition language tag, e.g. "en-US", "pl-PL". Empty = system default.
     pub speech_language: String,
     /// Global shortcuts (Tauri accelerator syntax).
@@ -63,6 +71,13 @@ impl Default for Settings {
             cursor_mode: CursorMode::Restore,
             voice_replies: true,
             always_listening: false,
+            wake_word: true,
+            continuous_live: false,
+            expressive_voice: true,
+            mcp_executable: String::new(),
+            mcp_args: vec![],
+            mcp_allowed: vec![],
+            recall: String::new(),
             speech_language: String::new(),
             hotkey_toggle_window: "Ctrl+Alt+Space".into(),
             hotkey_push_to_talk: "Ctrl+Alt+V".into(),

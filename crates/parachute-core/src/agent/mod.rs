@@ -14,7 +14,7 @@ mod realtime;
 mod tools;
 
 pub use prompt::INSTRUCTIONS;
-pub use tools::tool_schema;
+pub use tools::{shortcut, tool_schema};
 
 use crate::config::Settings;
 use crate::openai::{ModelClient, ResponsesSession};
@@ -348,6 +348,9 @@ impl Run<'_> {
         let (model, obs, _) = tokio::join!(model_fut, self.observe(None), warm);
         let obs = obs?;
         {
+            if !self.settings.recall.is_empty() && self.agent.conv.lock().history.is_empty() {
+                self.push_history(user_text(&self.settings.recall));
+            }
             let detail = self.settings.image_detail.clone();
             let msg = observation_message(Some(&format!("Task: {task}")), &obs, &detail);
             self.push_history(msg);
@@ -523,7 +526,7 @@ impl Run<'_> {
                 (conv.history.clone(), None)
             }
         };
-        let tools = tool_schema();
+        let tools = crate::mcp::schema(&self.settings);
         let body = build_request(
             &RequestParams {
                 model,
@@ -842,6 +845,15 @@ impl Run<'_> {
         let name = tools::base_name(&call.name);
         Ok(match name {
             "act" => self.tool_act(&args).await?,
+            "mcp" if !self.settings.mcp_allowed.is_empty() => {
+                self.emit(AgentEvent::ActionStarted { summary: "Using an approved MCP tool".into() });
+                let mut cancel = self.cancel.clone();
+                let result = tokio::select! {
+                    _ = cancel.changed() => return Err(Cancelled.into()),
+                    result = crate::mcp::invoke(&self.settings, &args) => result,
+                };
+                ToolResult::text(result.unwrap_or_else(|e| format!("error: {e}")))
+            }
             "draw" => self.tool_draw(&args),
             "clear_drawings" => {
                 self.platform().overlay.clear(args.get("id").and_then(Value::as_str));

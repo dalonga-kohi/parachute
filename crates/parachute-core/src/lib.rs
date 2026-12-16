@@ -18,3 +18,5 @@ pub mod platform;
 pub mod types;
 
 pub use anyhow::{Error, Result};
+pub mod presence;
+pub mod mcp;

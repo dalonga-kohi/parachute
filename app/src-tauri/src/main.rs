@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod memory;
 mod hotkeys;
 mod state;
 mod window;
@@ -44,7 +45,11 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            memory::get_memory,
+            memory::save_memory,
             commands::get_state,
+            commands::discover_mcp,
+            commands::shortcut,
             commands::sign_in,
             commands::cancel_sign_in,
             commands::sign_out,
