@@ -3,6 +3,11 @@
 //! The window is a rail (always visible) plus a panel that opens beside it. The user can drag
 //! it anywhere; its position is kept as an *anchor*, the rail's centre, so opening or closing
 //! the panel never moves the rail. The panel opens on whichever side of the rail has more room.
+//!
+//! With the minimal HUD on, the closed state is a floating blob with a prompt under it instead
+//! of the rail: "orb" (blob only) and "hud" (blob + prompt). The HUD has its own anchor, the
+//! top centre of the window, so the blob stays put while the prompt grows below it. It starts
+//! at the top centre of the screen.
 
 use crate::state::Core;
 use parking_lot::Mutex;
@@ -19,9 +24,26 @@ fn layout_size(layout: &str) -> (f64, f64) {
     match layout {
         "panel" => (468.0, 420.0),
         "settings" => (468.0, 640.0),
+        "orb" => (HUD_ORB, HUD_ORB),
+        "hud" => (480.0, 248.0),
         _ => (RAIL_WIDTH, 420.0),
     }
 }
+
+/// The floating HUD layouts (blob only, blob + prompt).
+pub fn is_hud(layout: &str) -> bool {
+    matches!(layout, "orb" | "hud")
+}
+
+/// The layout shown while the panel is closed.
+pub fn idle_layout(settings: &parachute_core::config::Settings) -> &'static str {
+    if settings.minimal_hud { "orb" } else { "rail" }
+}
+
+/// Logical size of the blob-only HUD window (the blob plus room for its glow).
+const HUD_ORB: f64 = 120.0;
+/// Default gap between the top of the work area and the HUD.
+const HUD_TOP: f64 = 8.0;
 
 const EDGE_MARGIN: f64 = 12.0;
 /// Logical width of the rail column (rail + window padding); the rail is centred in it.
@@ -57,6 +79,8 @@ struct Anchor {
 pub struct Placement {
     /// Rail centre in physical virtual-screen px, once the user has dragged the window.
     anchor: Mutex<Option<Anchor>>,
+    /// HUD top centre in physical virtual-screen px, once the user has dragged the HUD.
+    hud: Mutex<Option<Anchor>>,
     dock: Mutex<Dock>,
     /// Last position we set ourselves; move events reporting it are not user drags.
     placed: Mutex<Option<(i32, i32)>>,
@@ -64,16 +88,16 @@ pub struct Placement {
 }
 
 impl Placement {
-    fn path() -> std::path::PathBuf {
-        parachute_core::config::data_dir().join("window.json")
+    fn path(hud: bool) -> std::path::PathBuf {
+        parachute_core::config::data_dir().join(if hud { "hud.json" } else { "window.json" })
     }
     fn load() -> Self {
-        let anchor = std::fs::read(Self::path()).ok().and_then(|b| serde_json::from_slice(&b).ok());
-        Self { anchor: Mutex::new(anchor), ..Default::default() }
+        let read = |hud| std::fs::read(Self::path(hud)).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        Self { anchor: Mutex::new(read(false)), hud: Mutex::new(read(true)), ..Default::default() }
     }
-    fn save(&self) {
-        let Some(a) = *self.anchor.lock() else { return };
-        let path = Self::path();
+    fn save(&self, hud: bool) {
+        let Some(a) = *(if hud { &self.hud } else { &self.anchor }).lock() else { return };
+        let path = Self::path(hud);
         let tmp = path.with_extension("json.tmp");
         let ok = serde_json::to_vec(&a)
             .map_err(anyhow::Error::from)
@@ -109,6 +133,14 @@ fn place(anchor: (i32, i32), (pw, ph): (i32, i32), rail_w: i32, work: Area) -> (
     ((x, y), dock)
 }
 
+/// Where the HUD window goes for a top-centre anchor, inside the work area `work`.
+fn place_hud(anchor: (i32, i32), (w, h): (i32, i32), work: Area) -> (i32, i32) {
+    let (wx, wy, ww, wh) = work;
+    let x = (anchor.0 - w / 2).clamp(wx, (wx + ww - w).max(wx));
+    let y = anchor.1.clamp(wy, (wy + wh - h).max(wy));
+    (x, y)
+}
+
 /// Rail centre for a window at `pos` with size `size`, docked on `dock`.
 fn anchor_of(pos: (i32, i32), (w, h): (i32, i32), rail_w: i32, dock: Dock) -> (i32, i32) {
     let cx = match dock {
@@ -131,7 +163,8 @@ pub fn setup(app: &App) -> anyhow::Result<()> {
     if let Ok(hwnd) = win.hwnd() {
         parachute_win::set_own_windows(vec![hwnd.0 as isize]);
     }
-    apply_layout(handle, "rail")?;
+    let layout = handle.try_state::<Arc<Core>>().map(|c| c.layout.lock().clone()).unwrap_or_else(|| "rail".into());
+    apply_layout(handle, &layout)?;
     win.show()?;
     Ok(())
 }
@@ -164,6 +197,25 @@ pub fn apply_layout(app: &AppHandle, layout: &str) -> anyhow::Result<()> {
     if layout != "panel" { stop_live(app); }
     let win = main_window(app).ok_or_else(|| anyhow::anyhow!("main window missing"))?;
     let placement = app.state::<Placement>();
+    if is_hud(layout) {
+        let anchor = placement.hud.lock().map(|a| (a.x, a.y));
+        let (work, scale) = monitor_for(&win, anchor)?;
+        let (w, h) = layout_size(layout);
+        let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
+        let default_anchor = (work.0 + work.2 / 2, work.1 + (HUD_TOP * scale).round() as i32);
+        let (x, y) = place_hud(anchor.unwrap_or(default_anchor), (pw, ph), work);
+        *placement.placed.lock() = Some((x, y));
+        // Growing: move first so the blob does not jump right for a frame; shrinking: resize first.
+        let growing = win.outer_size().map(|s| (s.width as i32) < pw).unwrap_or(true);
+        if growing {
+            win.set_position(PhysicalPosition::new(x, y))?;
+            win.set_size(PhysicalSize::new(pw as u32, ph as u32))?;
+        } else {
+            win.set_size(PhysicalSize::new(pw as u32, ph as u32))?;
+            win.set_position(PhysicalPosition::new(x, y))?;
+        }
+        return Ok(());
+    }
     let anchor = placement.anchor.lock().map(|a| (a.x, a.y));
     let (work, scale) = monitor_for(&win, anchor)?;
     let (w, h) = layout_size(layout);
@@ -183,7 +235,7 @@ pub fn apply_layout(app: &AppHandle, layout: &str) -> anyhow::Result<()> {
     if changed {
         let _ = app.emit("dock", dock.as_str());
     }
-    if layout != "rail" {
+    if matches!(layout, "panel" | "settings") {
         let _ = win.set_focus();
     }
     Ok(())
@@ -198,11 +250,17 @@ pub fn on_moved(app: &AppHandle, pos: PhysicalPosition<i32>) {
     }
     let Some(win) = main_window(app) else { return };
     let (Ok(size), Ok(scale)) = (win.outer_size(), win.scale_factor()) else { return };
-    let rail_w = (RAIL_WIDTH * scale).round() as i32;
-    let (x, y) = anchor_of((pos.x, pos.y), (size.width as i32, size.height as i32), rail_w, placement.dock());
+    let current = app.try_state::<Arc<Core>>().map(|c| c.layout.lock().clone()).unwrap_or_else(|| "rail".into());
+    let hud = is_hud(&current);
+    let (x, y) = if hud {
+        (pos.x + size.width as i32 / 2, pos.y)
+    } else {
+        let rail_w = (RAIL_WIDTH * scale).round() as i32;
+        anchor_of((pos.x, pos.y), (size.width as i32, size.height as i32), rail_w, placement.dock())
+    };
     let anchor = Anchor { x, y };
     {
-        let mut a = placement.anchor.lock();
+        let mut a = (if hud { &placement.hud } else { &placement.anchor }).lock();
         if *a == Some(anchor) {
             return;
         }
@@ -227,7 +285,7 @@ pub fn on_moved(app: &AppHandle, pos: PhysicalPosition<i32>) {
             if let Err(e) = apply_layout(&a, &layout) {
                 tracing::warn!("layout after drag: {e:#}");
             }
-            a.state::<Placement>().save();
+            a.state::<Placement>().save(hud);
         });
     });
 }
@@ -248,9 +306,10 @@ fn mouse_button_down() -> bool {
 pub fn toggle(app: &AppHandle, core: &Arc<Core>) {
     let Some(win) = main_window(app) else { return };
     let visible = win.is_visible().unwrap_or(false);
-    let open = core.layout.lock().as_str() != "rail";
+    let open = matches!(core.layout.lock().as_str(), "panel" | "settings");
     if visible && open {
-        set_layout(app, core, "rail");
+        let idle = idle_layout(&core.settings.read());
+        set_layout(app, core, idle);
     } else {
         let _ = win.show();
         set_layout(app, core, "panel");
@@ -265,6 +324,21 @@ pub(crate) fn set_layout(app: &AppHandle, core: &Arc<Core>, layout: &str) {
     *core.layout.lock() = layout.to_string();
     let _ = app.emit("layout", layout);
     if layout == "panel" { core.prewarm(); }
+}
+
+/// The wake phrase was heard. With the HUD on, stay in it (and leave focus with the user's
+/// app); otherwise open the panel.
+pub fn wake(app: &AppHandle, core: &Arc<Core>) {
+    if core.settings.read().minimal_hud {
+        if let Some(w) = main_window(app) {
+            if !w.is_visible().unwrap_or(true) {
+                let _ = w.show();
+            }
+        }
+    } else {
+        set_layout(app, core, "panel");
+        focus_main(app);
+    }
 }
 
 pub fn focus_main(app: &AppHandle) {
@@ -410,6 +484,23 @@ mod tests {
         assert!(x >= 0 && x + 468 <= 1920 && y >= 0 && y + 420 <= 1040, "{x},{y}");
         let ((x, y), _) = place((-50, 5000), RAIL, 72, (1920, 0, 1280, 1000));
         assert!(x >= 1920 && y + 420 <= 1000, "{x},{y}");
+    }
+
+    #[test]
+    fn hud_keeps_its_top_centre_when_the_prompt_opens() {
+        let anchor = (960, 8);
+        let (ox, oy) = place_hud(anchor, (120, 120), WORK);
+        let (hx, hy) = place_hud(anchor, (480, 248), WORK);
+        assert_eq!((ox + 60, oy), (hx + 240, hy));
+        assert_eq!((ox + 60, oy), anchor);
+    }
+
+    #[test]
+    fn hud_is_clamped_into_the_work_area() {
+        let (x, y) = place_hud((10, -50), (480, 248), WORK);
+        assert_eq!((x, y), (0, 0));
+        let (x, y) = place_hud((1910, 1030), (480, 248), WORK);
+        assert_eq!((x + 480, y + 248), (1920, 1040));
     }
 
     #[test]

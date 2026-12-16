@@ -109,6 +109,16 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
           </Row>
         </Section>
 
+        <Section title="Display">
+          <Row label="Minimal HUD">
+            <Switch checked={s.minimal_hud} onCheckedChange={(v) => set("minimal_hud", v)} />
+          </Row>
+          <p className="pb-3 text-xs leading-5 text-muted-foreground">
+            With the panel closed, show a blob with a one-line prompt instead of the side rail. It starts at the top
+            centre and can be dragged anywhere. Click the blob for the full panel. Works best with Always listening.
+          </p>
+        </Section>
+
         <Section title="Voice">
           <p className="py-2 text-xs leading-5 text-muted-foreground">
             Live voice shares the mic and screen with OpenAI. To show it in the command panel,

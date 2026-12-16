@@ -20,9 +20,14 @@
   --animate-spin-slow: spin 1.6s linear infinite;
   --animate-spin-fast: spin 0.75s linear infinite;
   --animate-breathe: breathe 1.6s ease-in-out infinite;
+  --animate-shake: shake 0.45s ease-in-out;
   @keyframes breathe {
     0%, 100% { opacity: 0.35; transform: scale(1); }
     50% { opacity: 1; transform: scale(1.12); }
+  }
+  @keyframes shake {
+    20%, 60% { transform: translateX(-3px); }
+    40%, 80% { transform: translateX(3px); }
   }
 }
 
@@ -47,6 +52,25 @@ html, body, #root {
   border: 1px solid oklch(1 0 0 / 0.09);
   box-shadow: 0 24px 60px -20px oklch(0 0 0 / 0.6), inset 0 1px 0 oklch(1 0 0 / 0.06);
 }
+
+/* The HUD prompt: the command panel's prompt pill on its own, one surface in the pill's colour. */
+.hud-prompt {
+  background: oklch(0.25 0 0 / 0.74);
+  backdrop-filter: blur(28px) saturate(140%);
+  -webkit-backdrop-filter: blur(28px) saturate(140%);
+  border: 1px solid oklch(1 0 0 / 0.08);
+  box-shadow: 0 20px 50px -20px oklch(0 0 0 / 0.6), inset 0 1px 0 oklch(1 0 0 / 0.06);
+}
+.hud-prompt:focus-within { background: oklch(0.28 0 0 / 0.78); }
+
+/* Each new kind of line (you, reply, step, error) slides in. */
+.hud-line { animation: hud-line 0.22s ease-out; }
+@keyframes hud-line { from { opacity: 0; transform: translateY(3px); } }
+.hud-caret {
+  display: inline-block; width: 2px; height: 15px; margin-left: 2px; vertical-align: -2px;
+  background: var(--color-accent); animation: hud-caret 1s steps(1) infinite;
+}
+@keyframes hud-caret { 50% { opacity: 0; } }
 
 /* Subtle grain. */
 .grain::after {

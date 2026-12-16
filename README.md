@@ -6,7 +6,8 @@ For personal use.
 
 ## Parachute 2.0
 
-- **Presence.** The rail animates while listening and speaking. Under Settings → Voice, Expressive speech adjusts Windows speech pitch and pacing using SSML with plain synthesis fallback. Enable Always listening and Require “Hey Parachute” together for hands-free use. Say “Hey Parachute, open Calculator” or say the phrase alone to open the panel. Each recognized command opens a 30-second follow-up window. Say “go to sleep” to close the window. Recognition stays on until disabled. Windows dictation may use Microsoft online speech services. The phrase is matched in the app after transcription, not by an offline wake-word engine.
+- **Minimal HUD.** With the panel closed, Parachute is a blue blob at the top centre of the screen with a one-line prompt under it. The prompt shows what you are saying, the step in progress or the reply, one at a time, then fades after a few quiet seconds; hover the blob to bring it back. The blob changes with the app: calm when idle, swelling while you speak, swirling while it thinks and acts, pulsing while it talks, red on an error. Click the blob for the full panel; the blob at the top of the rail, or Esc, returns to the HUD. Drag the blob to move the HUD. Turn it off under Settings → Display → Minimal HUD to use the side rail instead. With the wake phrase, Parachute stays in the HUD.
+- **Presence.** The rail animates while listening and speaking. Under Settings → Voice, Expressive speech adjusts Windows speech pitch and pacing using SSML with plain synthesis fallback. Enable Always listening and Require “Hey Parachute” together for hands-free use. Say “Hey Parachute, open Calculator” or say the phrase alone to wake it (with the minimal HUD off, this opens the panel). Each recognized command opens a 30-second follow-up window. Say “go to sleep” to close the window. Recognition stays on until disabled. Windows dictation may use Microsoft online speech services. The phrase is matched in the app after transcription, not by an offline wake-word engine.
 - **Memory.** Open Memory in the command panel. Set preferences, select or type a project name, add notes and enable Remember conversations. Save memory applies edits and resets the current in-memory conversation. With recall enabled, the most recent 40 successful task summaries and requests are retained across projects, including Live assistant messages in continuous mode. Live audio is never stored in the notebook. The active project’s notes, personal preferences and up to six matching exchanges seed new sessions. Select a project in recent exchanges to switch back, then save. Removing an exchange takes effect on save. Disabling recall preserves the notebook. Erase all removes it. The file is DPAPI encrypted for the Windows user and shared across Parachute logins within that Windows profile.
 - **Tools.** Open Tools for Windows shortcuts, media playback, VS Code and web, GitHub or Spotify searches. The model also has browser tab shortcuts for a focused browser. Search queries go to the corresponding website. VS Code requires its URL handler.
 - **MCP.** In Tools → MCP server enter a trusted absolute executable path, with one argument per line. For Node servers use node.exe and the server script path as the first argument. Discovery launches the program. Review tool names and enable only tools you trust the agent to invoke autonomously. Save permissions. To revoke access, switch off all approved tools and save. This client supports a single local stdio server with a fresh process per request, a 20-second timeout and first-page discovery. Server output may go to the model. Never store secrets in arguments. They are saved in settings.json.
@@ -49,7 +50,7 @@ These can be switched off in Settings → Control.
 
 1. Download `parachute-windows-installers` from the latest successful [windows workflow run](../../actions/workflows/windows.yml).
 2. Run the `.exe` (NSIS, per-user) or the `.msi` installer.
-3. Start Parachute. A black rail appears at the right edge of the screen.
+3. Start Parachute. A blue blob appears at the top centre of the screen (or, with Minimal HUD off, a black rail at the right edge).
 
 ## First run
 
@@ -64,9 +65,9 @@ Click the parachute icon, then **Continue with ChatGPT**, and approve in your br
 | Ctrl+Alt+Q | Stop everything |
 | Esc twice (within 1 s) | Stop the task and end the voice session |
 | Esc (during a send or delete countdown) | Cancel that step |
-| Esc | Close the panel |
+| Esc | Close the panel (back to the HUD) |
 
-Drag the rail (or any empty part of the panel) to move Parachute anywhere on screen. It remembers the spot, and the panel opens toward whichever side has more room.
+Drag the HUD's blob to move it; it remembers the spot. Drag the rail (or any empty part of the panel) to move Parachute anywhere on screen. It remembers the spot, and the panel opens toward whichever side has more room.
 
 Type or say a task. While the agent works, anything you send is added as guidance to the running task. You can change the shortcuts, model, voice options and screenshot detail in Settings (the gear icon).
 

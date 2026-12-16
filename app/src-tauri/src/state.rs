@@ -81,6 +81,7 @@ impl Core {
         let core = Arc::new(Self {
             memory: Mutex::new(memory),
             app,
+            layout: Mutex::new(crate::window::idle_layout(&settings).into()),
             settings: RwLock::new(settings),
             platform,
             auth,
@@ -90,7 +91,6 @@ impl Core {
             signing_in: AtomicBool::new(false),
             ptt_held: AtomicBool::new(false),
             live: Mutex::new(None),
-            layout: Mutex::new("rail".into()),
             notice: Mutex::new(notice),
         });
         core.install_voice_sink();
@@ -377,8 +377,7 @@ impl Core {
                     let message = command.unwrap_or(&text);
                     if command.is_some() {
                         core.platform.voice.stop_speaking();
-                        crate::window::set_layout(&core.app, &core, "panel");
-                        crate::window::focus_main(&core.app);
+                        crate::window::wake(&core.app, &core);
                     }
                     if message.trim_end_matches(['.', '!', '?']).eq_ignore_ascii_case("go to sleep") {
                         *until = None;

@@ -62,6 +62,8 @@ pub struct Settings {
     pub pointer_tolerance: String,
     /// Run simple commands (scroll, open an app, media keys) locally without the model.
     pub local_commands: bool,
+    /// With the panel closed, show the floating blob-and-prompt HUD instead of the side rail.
+    pub minimal_hud: bool,
 }
 
 impl Default for Settings {
@@ -98,6 +100,7 @@ impl Default for Settings {
             user_takeover: true,
             pointer_tolerance: "standard".into(),
             local_commands: true,
+            minimal_hud: true,
         }
     }
 }

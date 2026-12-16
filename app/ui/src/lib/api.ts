@@ -34,6 +34,7 @@ export interface Settings {
   user_takeover: boolean;
   pointer_tolerance: "sensitive" | "standard" | "controller";
   local_commands: boolean;
+  minimal_hud: boolean;
 }
 
 export interface Account {
@@ -87,7 +88,8 @@ export type VoiceEvent =
   | { type: "speaking"; data: boolean }
   | { type: "error"; data: string };
 
-export type Layout = "rail" | "panel" | "settings";
+/** "orb" and "hud" are the minimal HUD: the blob alone, and the blob with its prompt. */
+export type Layout = "rail" | "panel" | "settings" | "orb" | "hud";
 
 export interface ScreenInfo { index: number; primary: boolean; rect: { w: number; h: number } }
 

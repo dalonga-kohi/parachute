@@ -41,12 +41,18 @@ export function CommandPanel(p: Props) {
     ref.current?.focus();
   }, [p.signedIn]);
 
-  // Auto-grow up to 4 lines.
+  // Auto-grow up to 4 lines. Measure again when the window resizes: the panel can mount
+  // while the window is still HUD-sized, which wraps the placeholder.
   useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = "0px";
-    el.style.height = Math.min(el.scrollHeight, 96) + "px";
+    const grow = () => {
+      const el = ref.current;
+      if (!el) return;
+      el.style.height = "0px";
+      el.style.height = Math.min(el.scrollHeight, 96) + "px";
+    };
+    grow();
+    window.addEventListener("resize", grow);
+    return () => window.removeEventListener("resize", grow);
   }, [text]);
 
   if (!p.signedIn) {

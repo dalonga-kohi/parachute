@@ -3,11 +3,18 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { Rail } from "@/components/rail";
 import { CommandPanel } from "@/components/command-panel";
 import { SettingsPanel } from "@/components/settings-panel";
+import { Hud, type HudKind, type HudMessage } from "@/components/hud";
+import type { BlobState } from "@/components/blob";
 import type { Activity } from "@/components/status-ring";
 import { api, errText, on, type AgentEvent, type AppState, type Dock, type Layout, type Settings, type VoiceEvent } from "@/lib/api";
 import { microphone } from "@/lib/live";
 import { startWindowDrag } from "@/lib/window-drag";
 import { cn } from "@/lib/utils";
+
+/** "Hey Parachute …" before the wake word has been confirmed. */
+const WAKE = /\b(hey|hi|ok|okay)?[,\s]*parachute\b/i;
+/** A step does not replace your words or a reply sooner than this. */
+const DWELL_MS = 1500;
 
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
@@ -26,6 +33,25 @@ export default function App() {
   const [timing, setTiming] = useState("");
   const [error, setError] = useState("");
   const [partial, setPartial] = useState("");
+  // The HUD shows one line at a time: whichever of these spoke last.
+  const [hudKind, setHudKind] = useState<HudKind | null>(null);
+  const [heard, setHeard] = useState("");
+  const [pulse, setPulse] = useState(0);
+  const hud = useRef({ kind: null as HudKind | null, at: 0, timer: 0, speaking: false, gated: false, awake: false });
+  const hudShow = useCallback(function show(kind: HudKind) {
+    const h = hud.current;
+    clearTimeout(h.timer);
+    if (kind === "detail" && (h.kind === "bot" || h.kind === "you")) {
+      const wait = DWELL_MS - (Date.now() - h.at);
+      if (h.speaking || wait > 0) {
+        h.timer = window.setTimeout(() => show("detail"), Math.max(wait, 400));
+        return;
+      }
+    }
+    h.kind = kind;
+    h.at = Date.now();
+    setHudKind(kind);
+  }, []);
   const streaming = useRef(false);
   // Tokens arrive one event at a time; render them at most once per frame.
   const pendingDelta = useRef("");
@@ -126,6 +152,8 @@ export default function App() {
             setTiming(`Last step · model ${ev.model_total_ms} ms · actions ${ev.act_ms} ms · screen ${ev.observe_ms} ms`);
             break;
           case "run_started":
+            setHeard(ev.task);
+            hudShow("you");
             setTiming("");
             setError("");
             setActivity("thinking");
@@ -134,8 +162,10 @@ export default function App() {
             break;
           case "status":
             setDetail(ev.text);
+            if (ev.text !== "Live · listening") hudShow("detail");
             break;
           case "assistant_delta":
+            hudShow("bot");
             if (!streaming.current) {
               streaming.current = true;
               flushDelta();
@@ -153,12 +183,14 @@ export default function App() {
             pendingDelta.current = "";
             flushDelta();
             pushNarration(ev.text);
+            hudShow("bot");
             break;
           case "action_started":
             streaming.current = false;
             flushDelta();
             setActivity("acting");
             setDetail(ev.summary);
+            hudShow("detail");
             break;
           case "action_finished":
             setActivity("thinking");
@@ -166,44 +198,71 @@ export default function App() {
           case "error":
             setError(ev.message);
             setActivity("error");
+            hudShow("error");
             break;
           case "run_finished":
             streaming.current = false;
             flushDelta();
             setDetail("");
             setActivity(ev.ok ? "idle" : "error");
-            if (ev.summary) pushNarration(ev.summary);
+            clearTimeout(hud.current.timer);
+            if (ev.summary) {
+              pushNarration(ev.summary);
+              hudShow("bot");
+            } else if (hud.current.kind === "detail") hudShow(ev.ok ? "bot" : "error");
             setState((s) => (s ? { ...s, running: false } : s));
             break;
         }
       }),
       on<boolean>("awake", yes => setAwakeUntil(yes ? Date.now() + 30000 : 0)),
       on<VoiceEvent>("voice", (ev) => {
-        if (ev.type === "speaking") setSpeaking(ev.data);
+        const h = hud.current;
+        // With the wake phrase on, the mic hears everything: only show speech meant for us.
+        const forUs = (text: string) => !h.gated || h.awake || WAKE.test(text);
+        if (ev.type === "speaking") { setSpeaking(ev.data); h.speaking = ev.data; }
         if (ev.type === "listening") {
           setState((s) => (s ? { ...s, listening: ev.data } : s));
           if (!ev.data) { setPartial(""); setAwakeUntil(0); }
-        } else if (ev.type === "partial") setPartial(ev.data);
-        else if (ev.type === "final") setPartial("");
-        else if (ev.type === "error") setError(ev.data);
+        } else if (ev.type === "partial") {
+          setPartial(ev.data);
+          if (ev.data && forUs(ev.data)) {
+            setPulse((n) => n + 1);
+            hudShow("you");
+          }
+        } else if (ev.type === "final") {
+          setPartial("");
+          if (ev.data && forUs(ev.data)) setHeard(ev.data);
+        } else if (ev.type === "error") {
+          setError(ev.data);
+          hudShow("error");
+        }
       }),
     ];
     return () => {
       subs.forEach((p) => p.then((u) => u()));
       cancelAnimationFrame(deltaFrame.current);
     };
-  }, [refresh, pushNarration, flushDelta]);
+  }, [refresh, pushNarration, flushDelta, hudShow]);
+
+  // With the minimal HUD on, the HUD takes the rail's place whenever the panel is closed.
+  const hudMode = state?.settings.minimal_hud ?? false;
+  const idle: Layout = hudMode ? "orb" : "rail";
+  useEffect(() => {
+    if (!state) return;
+    if (hudMode && layout === "rail") setLayout("orb");
+    if (!hudMode && (layout === "orb" || layout === "hud")) setLayout("rail");
+  }, [state, hudMode, layout, setLayout]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.defaultPrevented && e.key === "Escape") {
         if (layout === "settings") setLayout("panel");
-        else if (layout === "panel") setLayout("rail");
+        else if (layout === "panel") setLayout(idle);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [layout, setLayout]);
+  }, [layout, idle, setLayout]);
 
   const call = useCallback(
     async (fn: () => Promise<unknown>) => {
@@ -225,6 +284,44 @@ export default function App() {
   const currentActivity: Activity = speaking ? "speaking" :
     ((state.listening && activity === "idle") || (phase === "listening" && detail === "Live · listening")) ? "listening" : activity;
   const left = state.dock === "left";
+
+  const gated = state.settings.wake_word && state.settings.always_listening;
+  const awake = awakeUntil > 0;
+  hud.current.gated = gated;
+  hud.current.awake = awake;
+  const hearing = !!partial && (!gated || awake || WAKE.test(partial));
+  // Always listening keeps the mic open; the blob only perks up when it is spoken to.
+  const attentive = hearing || phase === "listening" || (state.listening && (gated ? awake : !state.settings.always_listening));
+  const blob: BlobState = speaking ? "speaking" : activity === "error" ? "error" : activity === "acting" ? "acting"
+    : activity === "thinking" ? "thinking" : attentive ? "listening" : "idle";
+  const hudText = hudKind === "you" ? (hearing ? partial : heard) : hudKind === "bot" ? narration
+    : hudKind === "detail" ? (detail === "Live · listening" ? "" : detail) : hudKind === "error" ? (error || state.notice || "") : "";
+  const hudMessage: HudMessage | null = hudKind && hudText ? { kind: hudKind, text: hudText, live: hudKind === "you" && hearing } : null;
+  const onMic = () => call(() => (state.listening ? api.voiceStop() : api.voiceStart()));
+  const onStop = live ? endLive : () => call(() => api.stop());
+
+  if (layout === "orb" || layout === "hud") {
+    return (
+      <TooltipProvider delayDuration={500}>
+        <Hud
+          layout={layout}
+          onLayout={setLayout}
+          blob={blob}
+          level={levels}
+          pulse={pulse}
+          message={hudMessage}
+          active={state.running || speaking || attentive}
+          running={state.running}
+          listening={state.listening}
+          canListen={signedIn && !live}
+          onOpen={() => setLayout("panel")}
+          onMic={onMic}
+          onStop={onStop}
+          onSubmit={(t) => call(() => (state.running ? api.steer(t) : api.runTask(t)))}
+        />
+      </TooltipProvider>
+    );
+  }
 
   return (
     <TooltipProvider delayDuration={500}>
@@ -300,9 +397,10 @@ export default function App() {
           running={state.running}
           listening={state.listening || phase === "listening"}
           canListen={signedIn && !live}
-          onGlyph={() => setLayout(panelOpen ? "rail" : "panel")}
-          onMic={() => call(() => (state.listening ? api.voiceStop() : api.voiceStart()))}
-          onStop={live ? endLive : () => call(() => api.stop())}
+          onGlyph={() => setLayout(panelOpen ? idle : "panel")}
+          hud={hudMode ? blob : null}
+          onMic={onMic}
+          onStop={onStop}
           settingsOpen={layout === "settings"}
           onSettings={() => setLayout(layout === "settings" ? "panel" : "settings")}
           dock={state.dock}

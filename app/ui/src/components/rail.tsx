@@ -2,6 +2,7 @@ import { Mic, Settings2, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Glyph } from "./glyph";
+import { Blob, type BlobState } from "./blob";
 import { StatusRing, type Activity } from "./status-ring";
 import { cn } from "@/lib/utils";
 import type { Dock } from "@/lib/api";
@@ -12,6 +13,8 @@ interface RailProps {
   listening: boolean;
   canListen: boolean;
   onGlyph: () => void;
+  /** With the minimal HUD on: the blob's state. The top button then shows the blob and collapses to the HUD. */
+  hud: BlobState | null;
   onMic: () => void;
   onStop: () => void;
   onSettings: () => void;
@@ -34,11 +37,19 @@ export function Rail(p: RailProps) {
   return (
     <div className="flex h-full shrink-0 flex-col items-center gap-2">
       <div className="drag relative flex w-14 flex-1 flex-col items-center gap-3 rounded-full bg-rail py-3 shadow-[0_20px_50px_-15px_rgba(0,0,0,0.7)]">
-        <Tip dock={p.dock} label="Parachute">
-          <Button variant="rail" size="icon" onClick={p.onGlyph} aria-label="Open Parachute" className="size-10 [&_svg]:size-6">
-            <Glyph />
-          </Button>
-        </Tip>
+        {p.hud ? (
+          <Tip dock={p.dock} label="Back to HUD · Esc">
+            <Button variant="rail" size="icon" onClick={p.onGlyph} aria-label="Back to HUD" className="size-10 p-0 hover:bg-transparent [&_svg]:size-10">
+              <Blob state={p.hud} className="transition-transform duration-200 hover:scale-110" />
+            </Button>
+          </Tip>
+        ) : (
+          <Tip dock={p.dock} label="Parachute">
+            <Button variant="rail" size="icon" onClick={p.onGlyph} aria-label="Open Parachute" className="size-10 [&_svg]:size-6">
+              <Glyph />
+            </Button>
+          </Tip>
+        )}
 
         <div className="h-px w-6 bg-white/10" />
 
