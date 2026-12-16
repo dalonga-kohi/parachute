@@ -4,17 +4,24 @@ A realtime computer-use agent for Windows. You sign in with your ChatGPT account
 
 For personal use.
 
+## Parachute 2.0
+
+- **Presence.** The rail animates while listening and speaking. Under Settings → Voice, Expressive speech adjusts Windows speech pitch and pacing using SSML with plain synthesis fallback. Enable Always listening and Require “Hey Parachute” together for hands-free use. Say “Hey Parachute, open Calculator” or say the phrase alone to open the panel. Each recognized command opens a 30-second follow-up window. Say “go to sleep” to close the window. Recognition stays on until disabled. Windows dictation may use Microsoft online speech services. The phrase is matched in the app after transcription, not by an offline wake-word engine.
+- **Memory.** Open Memory in the command panel. Set preferences, select or type a project name, add notes and enable Remember conversations. Save memory applies edits and resets the current in-memory conversation. With recall enabled, the most recent 40 successful task summaries and requests are retained across projects, including Live assistant messages in continuous mode. Live audio is never stored in the notebook. The active project’s notes, personal preferences and up to six matching exchanges seed new sessions. Select a project in recent exchanges to switch back, then save. Removing an exchange takes effect on save. Disabling recall preserves the notebook. Erase all removes it. The file is DPAPI encrypted for the Windows user and shared across Parachute logins within that Windows profile.
+- **Tools.** Open Tools for Windows shortcuts, media playback, VS Code and web, GitHub or Spotify searches. The model also has browser tab shortcuts for a focused browser. Search queries go to the corresponding website. VS Code requires its URL handler.
+- **MCP.** In Tools → MCP server enter a trusted absolute executable path, with one argument per line. For Node servers use node.exe and the server script path as the first argument. Discovery launches the program. Review tool names and enable only tools you trust the agent to invoke autonomously. Save permissions. To revoke access, switch off all approved tools and save. This client supports a single local stdio server with a fresh process per request, a 20-second timeout and first-page discovery. Server output may go to the model. Never store secrets in arguments. They are saved in settings.json.
+
 ## Choosing a screen
 
 Open the command panel and select **Screen 1** to see displays, their resolutions and the primary display. Choose the capture target before starting a task. The choice is saved by display index, so check it after reconnecting displays. Switching is locked during tasks and Live voice.
 
 ## Live voice (experimental)
 
-In Settings, save an OpenAI API key with access to `gpt-realtime-2.1`, enable **Use API key instead** and turn off **Always listening**. Open the command panel, select **Start live voice**, allow microphone access and wait for **Live · Listening**. The waveform tracks microphone volume from the same audio packets sent to Live. Windows speech recognition has a separate listening indicator. Speak a short task. Speak again to interrupt or redirect it. **Stop live voice**, closing the panel or **Ctrl+Alt+Q** ends the session. Each session covers one task and lasts at most ten minutes.
+In Settings, save an OpenAI API key with access to `gpt-realtime-2.1`, enable **Use API key instead** and turn off **Always listening**. Open the command panel, select **Start live voice**, allow microphone access and wait for **Live · Listening**. The waveform tracks microphone volume from the same audio packets sent to Live. Windows speech recognition has a separate listening indicator. Speak a short task. Speak again to interrupt or redirect it. **Stop live voice**, closing the panel or **Ctrl+Alt+Q** ends the session. Sessions last at most ten minutes. With Continuous Live voice enabled, Parachute waits for new speech or typed guidance after each task. Microphone and screen sharing remain active between turns and API charges continue. With this setting off, Live ends after one task.
 
 Live voice sends microphone audio, screenshots of the selected monitor and the enabled UI Automation context to OpenAI. API charges apply, including audio and image usage. Keep sensitive windows off the shared monitor. The local microphone button and push-to-talk shortcut use Windows recognition outside Live mode.
 
-One [Realtime WebSocket](https://developers.openai.com/api/docs/guides/realtime-conversations/) carries 50 ms audio packets, changed-screen previews at most once per second and tool calls. The agent sends a detailed control snapshot before the first decision and after actions requesting observation. Previews are individual JPEGs. A response already underway may only see them on the next turn. New speech interrupts pending work when detected. Input already sent to Windows cannot be undone. Live uses local speech synthesis for replies, and its conversation ends with the task.
+One [Realtime WebSocket](https://developers.openai.com/api/docs/guides/realtime-conversations/) carries 50 ms audio packets, changed-screen previews at most once per second and tool calls. The agent sends a detailed control snapshot before the first decision and after actions requesting observation. Previews are individual JPEGs. A response already underway may only see them on the next turn. New speech interrupts pending work when detected. Input already sent to Windows cannot be undone. Live uses local speech synthesis for replies, and its realtime connection closes when the session ends.
 
 ## Standard mode
 
@@ -54,7 +61,7 @@ Type or say a task. While the agent works, anything you send is added as guidanc
 
 ## Privacy
 
-- Screenshots and UI text go to OpenAI only while a task is running. Requests are sent with `store: false`.
+- Screenshots and UI text go to OpenAI during tasks and throughout an active Live session. Requests are sent with `store: false`.
 - Parachute's own window and its overlay are excluded from screen capture, so the model never sees them.
 - Credentials and the optional API key are encrypted with Windows DPAPI under `%APPDATA%\Parachute`.
 - Speech recognition runs through Windows. Live voice sends microphone audio to OpenAI while active.

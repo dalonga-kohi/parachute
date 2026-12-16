@@ -375,7 +375,7 @@ fn speak(tts: &Tts, text: &str, shared: &Arc<Shared>) -> windows::core::Result<(
     let _ = tts.player.Pause();
     let plain = || tts.synth.SynthesizeTextToStreamAsync(&HSTRING::from(text))?.join();
     let stream = if shared.expressive.load(Ordering::SeqCst) {
-        let lang = tts.synth.Voice()?.Language()?;
+        let lang = tts.synth.Voice()?.Language()?.to_string_lossy();
         let mut markup = format!(r#"<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{lang}">"#);
         for sentence in text.split_inclusive(['.', '!', '?', '\n']) {
             let (pitch, rate) = match sentence.trim_end().chars().last() {

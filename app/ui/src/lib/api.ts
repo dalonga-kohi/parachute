@@ -87,7 +87,13 @@ export type Layout = "rail" | "panel" | "settings";
 
 export interface ScreenInfo { index: number; primary: boolean; rect: { w: number; h: number } }
 
+export interface Notebook { enabled: boolean; personal: string; project: string; notes: Record<string, string>; turns: { project: string; request: string; reply: string }[] }
+
 export const api = {
+  memory: () => invoke<Notebook>("get_memory"),
+  saveMemory: (book: Notebook) => invoke<void>("save_memory", { book }),
+  discover: (executable: string, args: string[]) => invoke<string[]>("discover_mcp", { executable, args }),
+  shortcut: (target: string, query: string) => invoke<void>("shortcut", { target, query }),
   listMonitors: () => invoke<ScreenInfo[]>("list_monitors"),
   getState: () => invoke<AppState>("get_state"),
   signIn: () => invoke<AppState>("sign_in"),

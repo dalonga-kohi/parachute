@@ -48,6 +48,10 @@ struct Speech {
 }
 
 impl Speech {
+    fn can_respond(self, completed: u64, typed: bool) -> bool {
+        !self.speaking && (self.generation > completed || typed)
+    }
+
     fn transition(&mut self, ty: &str) -> bool {
         match ty {
             "input_audio_buffer.speech_started" => {
@@ -266,7 +270,7 @@ impl Run<'_> {
             typed |= !self.pending_steers.is_empty();
             let generation = loop {
                 let s = *link.speech.borrow_and_update();
-                if !s.speaking && (s.generation > completed_generation || typed) {
+                if s.can_respond(completed_generation, typed) {
                     break s.generation;
                 }
                 tokio::select! {
@@ -492,6 +496,20 @@ mod tests {
         response["output"][1]["arguments"] = json!("{}");
         response["output"][1]["status"] = json!("in_progress");
         assert!(completed(&response).is_err());
+    }
+
+    #[test]
+    fn continuous_waits_for_fresh_input() {
+        let mut speech = Speech::default();
+        assert!(!speech.can_respond(0, false));
+        speech.transition("input_audio_buffer.speech_started");
+        assert!(!speech.can_respond(0, false));
+        speech.transition("input_audio_buffer.committed");
+        assert!(speech.can_respond(0, false));
+        assert!(!speech.can_respond(1, false));
+        assert!(speech.can_respond(1, true));
+        speech.transition("input_audio_buffer.committed");
+        assert!(speech.can_respond(1, false));
     }
 
     type Mock = WebSocketStream<tokio::io::DuplexStream>;

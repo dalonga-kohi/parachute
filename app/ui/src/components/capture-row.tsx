@@ -8,6 +8,9 @@ export interface CaptureProps {
   onMonitor: (index: number) => Promise<void>;
   locked: boolean;
   localMic: boolean;
+  wake: boolean;
+  awake: boolean;
+  speaking: boolean;
   levels: RefObject<number[]>;
 }
 
@@ -48,9 +51,10 @@ export function CaptureRow(p: CaptureProps & { live: boolean; ready: boolean }) 
   return (
     <div className="flex items-center justify-between gap-1 px-2 text-xs">
       <span role="status" className="flex items-center gap-2 text-accent">
-        {p.ready ? <><Waveform levels={p.levels} />Live · Listening</>
+        {p.ready ? <><Waveform levels={p.levels} />{p.speaking ? "Live · Speaking" : "Live · Listening"}</>
           : p.live ? <><Loader2 className="size-4 animate-spin" />Connecting…</>
-          : p.localMic ? <><Mic className="size-4" />Windows · Listening</>
+          : p.speaking ? "Speaking…"
+          : p.localMic ? <><Mic className="size-4" />{p.wake ? p.awake ? "Listening for follow-ups" : "Say “Hey Parachute”" : "Windows · Listening"}</>
           : <span className="text-muted-foreground">Microphone off</span>}
       </span>
       <Select value={String(p.monitor)} disabled={p.locked || !screens.length || !!error}

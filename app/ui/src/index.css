@@ -67,3 +67,14 @@ html, body, #root {
 
 ::-webkit-scrollbar { width: 6px; }
 ::-webkit-scrollbar-thumb { background: oklch(1 0 0 / 0.12); border-radius: 999px; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .hud-bar { animation: voice-pulse ease-in-out infinite alternate; }
+  @keyframes voice-pulse {
+    from { transform: scaleY(.35); opacity: .6; }
+    to { transform: scaleY(1.15); }
+  }
+}
+
+/* Keep nested views inside the compact desktop window. */
+.command-panel:has(#companion) > :not(#companion) { display: none; }

@@ -6,7 +6,13 @@ import { Textarea } from "@/components/ui/input";
 import { Glyph } from "./glyph";
 import { cn } from "@/lib/utils";
 
+import { Companion } from "./companion";
+import type { Settings } from "@/lib/api";
+
 interface Props {
+  settings: Settings;
+  saveTools: (s: Settings) => Promise<void>;
+  resetDisplay: () => void;
   signedIn: boolean;
   signingIn: boolean;
   running: boolean;
@@ -72,7 +78,7 @@ export function CommandPanel(p: Props) {
   };
 
   return (
-    <div className="flex flex-col gap-3 p-3">
+    <div className="command-panel flex flex-col gap-3 p-3">
       <div className="flex items-end gap-2 rounded-[22px] bg-white/6 py-2 pl-4 pr-2 focus-within:bg-white/9 transition-colors">
         <Textarea
           ref={ref}
@@ -108,7 +114,7 @@ export function CommandPanel(p: Props) {
             {p.live ? "Stop live voice" : "Start live voice"}
           </Button>
           <span className="text-xs text-muted-foreground" aria-live="polite">
-            {p.live ? "Mic + screen · close panel to stop" : "Shares mic + screen with OpenAI · API charges apply"}
+            {p.live ? (p.settings.continuous_live ? "Continuous · mic + screen · close to stop" : "Mic + screen · close panel to stop") : "Shares mic + screen with OpenAI · API charges apply"}
           </span>
         </div>
       )}
@@ -127,6 +133,7 @@ export function CommandPanel(p: Props) {
         {p.error && <p className={cn("line-clamp-2 text-xs text-destructive/80")}>{p.error}</p>}
       </div>
       )}
+      <Companion settings={p.settings} busy={p.running || p.live} onSave={p.saveTools} onReset={p.resetDisplay} />
     </div>
   );
 }

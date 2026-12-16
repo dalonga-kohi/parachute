@@ -98,3 +98,32 @@ async fn disabled_by_default() {
     assert_eq!(schema(&s), crate::agent::tool_schema());
     assert!(exchange(&s, "unlisted", "{}").await.unwrap_err().to_string().contains("approved"));
 }
+
+#[tokio::test]
+async fn stdio_round_trip() {
+    // The Windows build installs Node before running core tests.
+    let Some(node) = std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path).map(|p| p.join(if cfg!(windows) { "node.exe" } else { "node" }))
+            .find(|p| p.is_file() && p.is_absolute())
+    }) else { return };
+    let script = r#"
+        require('readline').createInterface({input:process.stdin}).on('line', line => {
+            const {id,method,params} = JSON.parse(line);
+            if (!id) return;
+            const result = method === 'initialize' ? {capabilities:{tools:{}}}
+                : method === 'tools/list' ? {tools:[{name:'echo'}, {name:'hidden'}]}
+                : {content:[{type:'text',text:params.arguments.message}]};
+            console.log(JSON.stringify({jsonrpc:'2.0',id,result}));
+        });
+    "#;
+    let s = Settings {
+        mcp_executable: node.to_string_lossy().to_string(),
+        mcp_args: vec!["-e".into(), script.into()],
+        mcp_allowed: vec!["echo".into()],
+        ..Default::default()
+    };
+    let list = invoke(&s, &json!({"name":""})).await.unwrap();
+    assert!(list.contains("echo") && !list.contains("hidden"));
+    let answer = invoke(&s, &json!({"name":"echo","arguments":r#"{"message":"hello"}"#})).await.unwrap();
+    assert!(answer.contains("hello"));
+}

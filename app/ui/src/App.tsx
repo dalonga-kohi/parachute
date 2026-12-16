@@ -12,6 +12,13 @@ import { cn } from "@/lib/utils";
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [layout, setLayoutState] = useState<Layout>("rail");
+  const [awakeUntil, setAwakeUntil] = useState(0);
+  const [speaking, setSpeaking] = useState(false);
+  useEffect(() => {
+    if (!awakeUntil) return;
+    const id = window.setTimeout(() => setAwakeUntil(0), Math.max(0, awakeUntil - Date.now()));
+    return () => clearTimeout(id);
+  }, [awakeUntil]);
   const [activity, setActivity] = useState<Activity>("idle");
   const [narration, setNarration] = useState("");
   const [previous, setPrevious] = useState("");
@@ -154,10 +161,12 @@ export default function App() {
             break;
         }
       }),
+      on<boolean>("awake", yes => setAwakeUntil(yes ? Date.now() + 30000 : 0)),
       on<VoiceEvent>("voice", (ev) => {
+        if (ev.type === "speaking") setSpeaking(ev.data);
         if (ev.type === "listening") {
           setState((s) => (s ? { ...s, listening: ev.data } : s));
-          if (!ev.data) setPartial("");
+          if (!ev.data) { setPartial(""); setAwakeUntil(0); }
         } else if (ev.type === "partial") setPartial(ev.data);
         else if (ev.type === "final") setPartial("");
         else if (ev.type === "error") setError(ev.data);
@@ -194,7 +203,8 @@ export default function App() {
 
   const signedIn = state.ready;
   const panelOpen = layout !== "rail";
-  const currentActivity: Activity = state.listening && activity === "idle" ? "listening" : activity;
+  const currentActivity: Activity = speaking ? "speaking" :
+    ((state.listening && activity === "idle") || (phase === "listening" && detail === "Live · listening")) ? "listening" : activity;
   const left = state.dock === "left";
 
   return (
@@ -225,6 +235,9 @@ export default function App() {
             />
           ) : (
             <CommandPanel
+              settings={state.settings}
+              saveTools={async s => setState(await api.saveSettings(s))}
+              resetDisplay={() => { setPrevious(""); setNarration(""); setTiming(""); setError(""); }}
               signedIn={signedIn}
               signingIn={state.signing_in}
               running={state.running}
@@ -236,6 +249,9 @@ export default function App() {
                 monitor: state.settings.monitor,
                 locked: switching || live || state.running,
                 localMic: state.listening,
+                speaking,
+                wake: state.settings.wake_word && state.settings.always_listening,
+                awake: awakeUntil > 0,
                 onMonitor: async (monitor) => {
                   setSwitching(true);
                   try {
@@ -249,7 +265,7 @@ export default function App() {
               onLive={live ? endLive : beginLive}
               narration={narration}
               previous={previous}
-              detail={detail}
+              detail={detail === "Live · listening" ? "" : detail}
               timing={timing}
               error={error || state.notice || ""}
               partial={partial}

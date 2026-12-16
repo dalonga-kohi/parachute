@@ -114,9 +114,20 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
           <Row label="Speak replies">
             <Switch checked={s.voice_replies} onCheckedChange={(v) => set("voice_replies", v)} />
           </Row>
+          <Row label="Expressive speech">
+            <Switch checked={s.expressive_voice} onCheckedChange={v => set("expressive_voice", v)} />
+          </Row>
+          <Row label="Continuous Live voice">
+            <Switch checked={s.continuous_live} onCheckedChange={v => set("continuous_live", v)} />
+          </Row>
+          <p className="text-xs leading-5 text-muted-foreground">Keep sharing the mic and screen between Live requests for up to 10 minutes.</p>
           <Row label="Always listening">
             <Switch checked={s.always_listening} onCheckedChange={(v) => set("always_listening", v)} />
           </Row>
+          <Row label="Require “Hey Parachute”">
+            <Switch checked={s.wake_word} onCheckedChange={v => set("wake_word", v)} />
+          </Row>
+          <p className="pb-3 text-xs leading-5 text-muted-foreground">With Always listening on, Windows recognizes the wake phrase. Follow-ups are accepted for 30 seconds. Say “go to sleep” to end early.</p>
         </Section>
 
         <Section title="Control">

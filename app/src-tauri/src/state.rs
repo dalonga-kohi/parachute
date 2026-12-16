@@ -263,8 +263,12 @@ impl Core {
                 let s = core.settings.read();
                 s.always_listening && s.wake_word && !core.ptt_held.load(Ordering::SeqCst)
             };
-            if gated && matches!(&ev, VoiceEvent::Partial(_)) { return; }
-            let _ = core.app.emit("voice", &ev);
+            if matches!(&ev, VoiceEvent::Listening(false)) { *awake.lock() = None; }
+            if gated && matches!(&ev, VoiceEvent::Partial(_) | VoiceEvent::Final(_)) {
+                if !core.platform.voice.is_listening() { return; }
+            } else {
+                let _ = core.app.emit("voice", &ev);
+            }
             if core.live.lock().is_some() { return; }
             if matches!(ev, VoiceEvent::Listening(true)) && core.is_ready() {
                 let agent = core.agent.clone();
@@ -285,7 +289,7 @@ impl Core {
                         crate::window::set_layout(&core.app, &core, "panel");
                         crate::window::focus_main(&core.app);
                     }
-                    if message.eq_ignore_ascii_case("go to sleep") {
+                    if message.trim_end_matches(['.', '!', '?']).eq_ignore_ascii_case("go to sleep") {
                         *until = None;
                         let _ = core.app.emit("awake", false);
                         return;
