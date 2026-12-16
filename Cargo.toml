@@ -4,7 +4,7 @@ members = ["crates/parachute-core", "crates/parachute-win", "app/src-tauri"]
 default-members = ["crates/parachute-core", "crates/parachute-win"]
 
 [workspace.package]
-version = "2.0.0"
+version = "2.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
