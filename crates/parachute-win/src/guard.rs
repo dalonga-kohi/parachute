@@ -3,6 +3,7 @@
 //! within a second. The low-level hooks only observe. Every event is passed on unchanged,
 //! and the handlers do no blocking work, so system input latency is unaffected.
 
+use parachute_core::presence::PointerWatch;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -22,8 +23,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 /// Two Esc presses this close together stop everything.
 const DOUBLE_ESCAPE: Duration = Duration::from_millis(1000);
-/// Mouse travel (px, Manhattan) that counts as the user moving it, ignoring jitter.
-const MOVE_THRESHOLD: i32 = 8;
 /// After the agent moves the real cursor, its own pointer events settle within this time.
 const AGENT_GRACE: Duration = Duration::from_millis(250);
 
@@ -35,7 +34,8 @@ static LAST_ESCAPE: AtomicU64 = AtomicU64::new(0);
 static ESCAPE_HELD: AtomicBool = AtomicBool::new(false);
 static AGENT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static AGENT_UNTIL: AtomicU64 = AtomicU64::new(0);
-static ANCHOR: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static POINTER: Mutex<Option<PointerWatch>> = Mutex::new(None);
+static POINTER_MODE: Mutex<String> = Mutex::new(String::new());
 static OWN_WINDOWS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static ON_DOUBLE_ESCAPE: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 static STARTED: AtomicBool = AtomicBool::new(false);
@@ -90,6 +90,18 @@ pub fn on_double_escape(f: Arc<dyn Fn() + Send + Sync>) {
 /// Parachute's own top-level windows: input over or into them is not the user taking over.
 pub fn set_own_windows(hwnds: Vec<isize>) {
     *OWN_WINDOWS.lock() = hwnds;
+}
+
+/// "sensitive", "standard" or "controller"; anything else means standard.
+pub fn set_pointer_tolerance(mode: &str) {
+    *POINTER_MODE.lock() = mode.to_owned();
+    *POINTER.lock() = Some(PointerWatch::new(mode));
+}
+
+fn with_pointer<T>(f: impl FnOnce(&mut PointerWatch) -> T) -> T {
+    let mut guard = POINTER.lock();
+    let watch = guard.get_or_insert_with(|| PointerWatch::new(&POINTER_MODE.lock()));
+    f(watch)
 }
 
 /// Bracket the agent's own input, which may move the real cursor without the injected flag
@@ -188,22 +200,13 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         let injected = m.flags & LLMHF_INJECTED != 0;
         let pt = (m.pt.x, m.pt.y);
         if injected || agent_moving() {
-            // Follow the cursor so the agent's moves don't add up to a user move later.
-            *ANCHOR.lock() = Some(pt);
+            // Restart from here so the agent's moves don't add up to a user move later.
+            with_pointer(|w| w.reset(pt, now_ms()));
         } else {
             match wparam.0 as u32 {
                 WM_MOUSEMOVE => {
-                    let mut anchor = ANCHOR.lock();
-                    match *anchor {
-                        Some((x, y)) if (pt.0 - x).abs() + (pt.1 - y).abs() < MOVE_THRESHOLD => {}
-                        _ => {
-                            let first = anchor.is_none();
-                            *anchor = Some(pt);
-                            drop(anchor);
-                            if !first && !over_own_window(m.pt) {
-                                mark_user_input();
-                            }
-                        }
+                    if with_pointer(|w| w.sample(pt, now_ms())) && !over_own_window(m.pt) {
+                        mark_user_input();
                     }
                 }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {

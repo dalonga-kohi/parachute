@@ -42,6 +42,11 @@ impl Screenshot {
     pub fn matches(&self, frame: &Arc<Frame>, edge: u32, quality: u8) -> bool {
         self.edge == edge && self.quality == quality && self.source.as_ptr() == Arc::as_ptr(frame)
     }
+
+    /// The same encoded image (reused because the screen did not change).
+    pub fn same_image(&self, other: &Screenshot) -> bool {
+        Arc::ptr_eq(&self.url, &other.url)
+    }
 }
 
 /// A processed observation ready to go into the conversation.
@@ -52,6 +57,8 @@ pub struct Observation {
     pub map: ModelSpace,
     /// Element id → screen-space rect (for cursor animation and validation).
     pub elements: HashMap<String, Rect>,
+    /// Element id → (role, name), for local safety checks.
+    pub labels: HashMap<String, (String, String)>,
     pub seq: u64,
 }
 
@@ -80,10 +87,11 @@ pub fn describe(
     map: &ModelSpace,
     monitor: Rect,
     note: Option<&str>,
-) -> (String, HashMap<String, Rect>, usize) {
+) -> (String, HashMap<String, Rect>, HashMap<String, (String, String)>, usize) {
     let mut text = String::with_capacity(4096);
     let _ = write!(text, "Screen {}x{}.", map.model_width, map.model_height);
     let mut elements = HashMap::new();
+    let mut labels = HashMap::new();
     let mut count = 0;
     if let Some(snap) = snapshot {
         if let Some(WindowInfo { title, process, .. }) = &snap.window {
@@ -99,6 +107,7 @@ pub fn describe(
                 continue;
             }
             elements.insert(e.id.clone(), on_screen);
+            labels.insert(e.id.clone(), (e.role.clone(), e.name.clone()));
             count += 1;
             if lines >= MAX_ELEMENT_LINES {
                 continue;
@@ -129,18 +138,27 @@ pub fn describe(
     if let Some(n) = note {
         let _ = write!(text, "\n{n}");
     }
-    (text, elements, count)
+    (text, elements, labels, count)
 }
 
 pub fn user_text(text: &str) -> Value {
     json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]})
 }
 
-pub fn observation_message(prefix: Option<&str>, obs: &Observation, detail: &str) -> Value {
+pub const UNCHANGED_IMAGE: &str = "[screen unchanged since the last screenshot, not re-sent]";
+
+/// `previous`: the observation sent before this one. When the screen has not changed since,
+/// the image is replaced by a note instead of uploading the same pixels again.
+pub fn observation_message(prefix: Option<&str>, obs: &Observation, detail: &str, previous: Option<&Observation>) -> Value {
     let text = match prefix {
         Some(p) => format!("{p}\n\n{}", obs.text),
         None => obs.text.clone(),
     };
+    if previous.is_some_and(|p| p.image.same_image(&obs.image)) {
+        return json!({"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": format!("{text}\n{UNCHANGED_IMAGE}")}
+        ]});
+    }
     json!({"type": "message", "role": "user", "content": [
         {"type": "input_text", "text": text},
         {"type": "input_image", "image_url": obs.image.url.as_str(), "detail": detail}
@@ -190,31 +208,40 @@ pub fn replayable(item: &Value) -> Option<Value> {
     }
 }
 
-/// Keep images only in the last `keep` user messages that carry one.
+/// Keep images only in the last `keep` user messages that carry one, and element lists only in
+/// the last `keep` observations (with an image or an unchanged-screen note). Counting the two
+/// separately keeps the image an unchanged note refers to.
 pub fn prune_images(history: &mut [Value], keep: usize) {
-    let mut seen = 0;
+    let (mut images, mut observations) = (0, 0);
     for item in history.iter_mut().rev() {
         let Some(content) = item.get_mut("content").and_then(Value::as_array_mut) else { continue };
-        let has_image = content.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("input_image"));
-        if !has_image {
-            continue;
+        let kind = |p: &Value| p.get("type").and_then(Value::as_str).map(str::to_owned);
+        let has_image = content.iter().any(|p| kind(p).as_deref() == Some("input_image"));
+        let has_elements = content.iter().any(|p| {
+            kind(p).as_deref() == Some("input_text")
+                && p.get("text").and_then(Value::as_str).is_some_and(|t| t.contains(ELEMENTS_HEADER))
+        });
+        if has_image {
+            images += 1;
         }
-        seen += 1;
-        if seen > keep {
-            for p in content.iter_mut() {
-                match p.get("type").and_then(Value::as_str) {
-                    Some("input_image") => *p = json!({"type": "input_text", "text": OMITTED_IMAGE}),
-                    // The element list describes a screenshot that is no longer sent, and its
-                    // ids are stale. Dropping it keeps replayed history from growing per step.
-                    Some("input_text") => {
-                        if let Some(Value::String(t)) = p.get_mut("text") {
-                            if let Some(short) = strip_element_list(t) {
-                                *t = short;
-                            }
+        if has_image || has_elements {
+            observations += 1;
+        }
+        for p in content.iter_mut() {
+            match kind(p).as_deref() {
+                Some("input_image") if images > keep => {
+                    *p = json!({"type": "input_text", "text": OMITTED_IMAGE});
+                }
+                // The element list describes a screen that is no longer shown, and its ids
+                // are stale. Dropping it keeps replayed history from growing per step.
+                Some("input_text") if observations > keep => {
+                    if let Some(Value::String(t)) = p.get_mut("text") {
+                        if let Some(short) = strip_element_list(t) {
+                            *t = short;
                         }
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
     }
@@ -336,6 +363,18 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_notes_keep_the_image_they_refer_to() {
+        let el = format!("Screen 1x1.{ELEMENTS_HEADER}\ne1 button \"A\" @0,0 1x1");
+        let note = |n: u32| json!({"type": "message", "role": "user", "content": [
+            {"type": "input_text", "text": format!("{el}\n{UNCHANGED_IMAGE} {n}")}]});
+        let mut h = vec![img_msg(1), note(2), note(3), note(4)];
+        prune_images(&mut h, 2);
+        assert_eq!(h[0]["content"][1]["type"], "input_image");
+        assert!(!h[1]["content"][0]["text"].as_str().unwrap().contains("e1 button"));
+        assert!(h[3]["content"][0]["text"].as_str().unwrap().contains("e1 button"));
+    }
+
+    #[test]
     fn trim_never_orphans_outputs() {
         let mut h = vec![
             user_text("task"),
@@ -381,8 +420,9 @@ mod tests {
             truncated: false,
             elapsed_ms: 1,
         };
-        let (text, map_el, n) = describe(Some(&snap), &map, monitor, None);
+        let (text, map_el, labels, n) = describe(Some(&snap), &map, monitor, None);
         assert_eq!(n, 1);
+        assert_eq!(labels["e1"], ("button".to_string(), "Save \"now\"".to_string()));
         assert!(text.contains("e1 button \"Save 'now'\" @100,50 40x20"), "{text}");
         assert!(!text.contains("e2"));
         assert!(map_el.contains_key("e1"));

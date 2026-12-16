@@ -193,6 +193,10 @@ impl InputDriver for WinInput {
     fn escape_presses(&self) -> u64 {
         crate::guard::escape_presses()
     }
+
+    fn set_pointer_tolerance(&self, mode: &str) {
+        crate::guard::set_pointer_tolerance(mode);
+    }
 }
 
 impl WinInput {

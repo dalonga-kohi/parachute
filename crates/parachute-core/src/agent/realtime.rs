@@ -293,7 +293,7 @@ impl Run<'_> {
                             continue;
                         }
                         let prefix = self.take_steers_prefix();
-                        let msg = observation_message(prefix.as_deref(), &obs, "auto");
+                        let msg = observation_message(prefix.as_deref(), &obs, "auto", None);
                         self.obs = Some(obs);
                         msg
                     }

@@ -36,6 +36,7 @@ pub fn init_process() {
 #[cfg(windows)]
 pub fn platform(settings: &Settings) -> Result<Platform> {
     use std::sync::Arc;
+    guard::set_pointer_tolerance(&settings.pointer_tolerance);
     guard::start();
     let uia = Arc::new(uia::UiaWorker::start()?);
     let input = Arc::new(input::WinInput::new(uia.clone(), settings.cursor_mode));

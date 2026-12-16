@@ -57,6 +57,11 @@ pub struct Settings {
     pub review_sensitive: bool,
     /// Yield to the user: physical mouse or keyboard input pauses the agent's actions.
     pub user_takeover: bool,
+    /// How far the mouse must move to count as the user taking over:
+    /// "sensitive" (5 px), "standard" (10 px) or "controller" (16 px, ignores slow drift).
+    pub pointer_tolerance: String,
+    /// Run simple commands (scroll, open an app, media keys) locally without the model.
+    pub local_commands: bool,
 }
 
 impl Default for Settings {
@@ -91,6 +96,8 @@ impl Default for Settings {
             prefer_websocket: true,
             review_sensitive: true,
             user_takeover: true,
+            pointer_tolerance: "standard".into(),
+            local_commands: true,
         }
     }
 }

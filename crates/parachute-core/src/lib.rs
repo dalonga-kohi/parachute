@@ -19,4 +19,5 @@ pub mod types;
 
 pub use anyhow::{Error, Result};
 pub mod presence;
+pub mod quick;
 pub mod mcp;

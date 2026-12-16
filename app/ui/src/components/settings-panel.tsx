@@ -140,7 +140,23 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
           <Row label="Pause when I use the mouse or keyboard">
             <Switch checked={s.user_takeover} onCheckedChange={(v) => set("user_takeover", v)} />
           </Row>
-          <p className="text-xs leading-5 text-muted-foreground">Sending a message or permanently deleting waits 3 seconds; press Esc to cancel. Press Esc twice to stop everything.</p>
+          <Row label="Pointer tolerance">
+            <Select value={s.pointer_tolerance || "standard"} onValueChange={(v) => set("pointer_tolerance", v as Settings["pointer_tolerance"])}>
+              <SelectTrigger aria-label="Pointer tolerance" className="h-8 w-36 rounded-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="sensitive">Sensitive · 5 px</SelectItem>
+                <SelectItem value="standard">Standard · 10 px</SelectItem>
+                <SelectItem value="controller">Controller · ignores drift</SelectItem>
+              </SelectContent>
+            </Select>
+          </Row>
+          <Row label="Run simple commands instantly">
+            <Switch checked={s.local_commands} onCheckedChange={(v) => set("local_commands", v)} />
+          </Row>
+          <p className="text-xs leading-5 text-muted-foreground">“Scroll down”, “open calculator”, “next tab” and similar commands run on this PC without the model.</p>
+          <p className="text-xs leading-5 text-muted-foreground">Sending, paying or permanently deleting waits 3 seconds; press Esc to cancel. Press Esc twice to stop everything.</p>
           <Row label="Move my cursor">
             <Switch
               checked={s.cursor_mode === "follow"}

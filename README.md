@@ -29,6 +29,7 @@ Typed tasks and locally recognized speech use the Responses API through ChatGPT 
 
 - **Continuous local capture.** Parachute watches screen changes while the UI settles and copies the final frame from the GPU. When the same frame is still current, it reuses the encoded screenshot and refreshes the list of controls. A watch that has already seen a full quiet period can skip a second wait.
 - **UI Automation.** Parachute can interact with controls by ID and scroll partially visible items into view when the app supports it. Keyboard shortcuts and pointer input are available for custom interfaces.
+- **No repeated screenshots.** When the screen hasn't changed since the last observation, the model gets a note instead of the same image again.
 - **Batched actions.** One model call can click, type and press keys in sequence. A key step can repeat up to 32 times, with cancellation checked between presses.
 - **One persistent WebSocket** to the Responses API, with incremental turns and mid-turn steering, so you can redirect the model while it works.
 - **Its own cursor.** The agent has a separate on-screen cursor. Your mouse is only borrowed for the instant of a real click, then put back.
@@ -36,11 +37,13 @@ Typed tasks and locally recognized speech use the Responses API through ChatGPT 
 
 The agent works on its own, with three ways for you to stay in charge:
 
-- **Review before sending or deleting.** When a step would send a message, email or post, or permanently delete something, Parachute waits 3 seconds and shows a countdown. Press **Esc** to cancel that step.
-- **You come first.** Moving the mouse, clicking or typing outside Parachute pauses the agent. It resumes about a second after you stop and checks the screen again before acting.
+- **Review before sending, paying or deleting.** When a step would send a message, email or post, pay, or permanently delete something, Parachute waits 3 seconds and shows a countdown. Press **Esc** to cancel that step. The review starts when the model flags the step or when the button it clicks is named like Send, Post, Delete, Buy or Pay, so a missed flag doesn't skip it. If the target changes during the countdown, nothing runs.
+- **You come first.** Moving the mouse, clicking or typing outside Parachute pauses the agent. It resumes about a second after you stop and checks the screen again before acting. **Pointer tolerance** sets how far the mouse must move: Sensitive (5 px), Standard (10 px) or Controller, which ignores slow stick drift.
 - **Esc twice** within a second, or **Ctrl+Alt+Q**, stops the task and ends a voice session.
 
-Both behaviours can be switched off in Settings → Control.
+These can be switched off in Settings → Control.
+
+**Simple commands run instantly.** “Scroll down”, “page up”, “open calculator”, “open downloads”, “next tab”, “go back”, “volume up” and similar commands run on your PC without a model request or a screenshot, and need no sign-in when typed. Spoken commands of two or more words run as soon as you pause, before Windows finishes the phrase. While a task runs, everything you say is guidance for it instead. Turn this off with **Run simple commands instantly**.
 
 ## Install
 

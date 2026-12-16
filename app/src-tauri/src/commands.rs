@@ -129,6 +129,10 @@ pub fn live_audio(core: Core_<'_>, request: tauri::ipc::Request<'_>) -> Res<()> 
 
 #[tauri::command]
 pub async fn run_task(core: Core_<'_>, text: String) -> Res<()> {
+    // Simple commands run locally and need no account.
+    if core.inner().try_quick(&text) {
+        return Ok(());
+    }
     if !core.is_ready() {
         return Err("Sign in first".into());
     }
@@ -182,6 +186,9 @@ pub async fn save_settings(app: AppHandle, core: Core_<'_>, settings: Settings) 
 
     if old.cursor_mode != settings.cursor_mode {
         core.platform.input.set_cursor_mode(settings.cursor_mode);
+    }
+    if old.pointer_tolerance != settings.pointer_tolerance {
+        core.platform.input.set_pointer_tolerance(&settings.pointer_tolerance);
     }
     if old.use_api_key != settings.use_api_key {
         core.models.write().clear();

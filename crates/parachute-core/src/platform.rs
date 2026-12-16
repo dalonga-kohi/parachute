@@ -72,6 +72,8 @@ pub trait InputDriver: Send + Sync {
     fn escape_presses(&self) -> u64 {
         0
     }
+    /// "sensitive", "standard" or "controller" (see `Settings::pointer_tolerance`).
+    fn set_pointer_tolerance(&self, _mode: &str) {}
 }
 
 /// UI Automation tree access (foreground window).

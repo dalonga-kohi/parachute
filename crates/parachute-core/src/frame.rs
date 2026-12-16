@@ -213,6 +213,29 @@ pub fn changed_bounds(a: &Frame, b: &Frame) -> Option<Rect> {
     acc.map(|(x0, y0, x1, y1)| Rect::new(x0, y0, x1 - x0, y1 - y0))
 }
 
+/// Whether the pixels in `area` (virtual-screen px) changed between two captures, ignoring
+/// JPEG-scale noise and a blinking caret: more than 2% of the patch (at least 12 pixels) must
+/// differ by over 32 in a channel. A different capture geometry always counts as changed.
+pub fn patch_changed(a: &Frame, b: &Frame, area: Rect) -> bool {
+    if a.width != b.width || a.height != b.height || a.origin != b.origin {
+        return true;
+    }
+    let bounds = Rect::new(a.origin.x, a.origin.y, a.width as i32, a.height as i32);
+    let Some(r) = area.intersect(&bounds) else { return false };
+    let (x0, y0) = ((r.x - a.origin.x) as usize, (r.y - a.origin.y) as usize);
+    let mut differing = 0usize;
+    for y in y0..y0 + r.h as usize {
+        let ra = &a.bgra[y * a.stride as usize + x0 * 4..][..r.w as usize * 4];
+        let rb = &b.bgra[y * b.stride as usize + x0 * 4..][..r.w as usize * 4];
+        differing += ra
+            .chunks_exact(4)
+            .zip(rb.chunks_exact(4))
+            .filter(|(p, q)| p[..3].iter().zip(&q[..3]).any(|(u, v)| u.abs_diff(*v) > 32))
+            .count();
+    }
+    differing > ((r.w * r.h) as usize / 50).max(12)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +253,20 @@ mod tests {
             captured_at: Instant::now(),
             cursor: None,
         }
+    }
+
+    #[test]
+    fn patch_change_ignores_a_caret_but_not_a_new_control() {
+        let a = frame(200, 100, 800, 10);
+        let target = Rect::new(100 + 20, 50 + 20, 80, 30);
+        let mut caret = a.clone();
+        paint(&mut caret, Rect::new(30, 25, 2, 20), 250);
+        assert!(!patch_changed(&a, &caret, target));
+        let mut replaced = a.clone();
+        paint(&mut replaced, Rect::new(20, 20, 40, 30), 250);
+        assert!(patch_changed(&a, &replaced, target));
+        // Outside the patch does not matter.
+        assert!(!patch_changed(&a, &replaced, Rect::new(100 + 150, 50 + 60, 20, 20)));
     }
 
     fn paint(f: &mut Frame, r: Rect, v: u8) {

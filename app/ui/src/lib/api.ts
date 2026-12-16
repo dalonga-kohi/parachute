@@ -32,6 +32,8 @@ export interface Settings {
   prefer_websocket: boolean;
   review_sensitive: boolean;
   user_takeover: boolean;
+  pointer_tolerance: "sensitive" | "standard" | "controller";
+  local_commands: boolean;
 }
 
 export interface Account {

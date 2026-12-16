@@ -19,7 +19,7 @@ pub use tools::{shortcut, tool_schema};
 use crate::config::Settings;
 use crate::openai::{ModelClient, ResponsesSession};
 use crate::platform::Platform;
-use crate::types::{AgentEvent, CursorState, Frame, Point, Rect, SnapshotOptions, UiSnapshot};
+use crate::types::{Action, AgentEvent, CursorState, Frame, Point, Rect, SnapshotOptions, UiSnapshot};
 use crate::Result;
 use anyhow::{anyhow, bail};
 use context::{
@@ -359,7 +359,7 @@ impl Run<'_> {
                 self.push_history(user_text(&self.settings.recall));
             }
             let detail = self.settings.image_detail.clone();
-            let msg = observation_message(Some(&format!("Task: {task}")), &obs, &detail);
+            let msg = observation_message(Some(&format!("Task: {task}")), &obs, &detail, None);
             self.push_history(msg);
         }
         self.obs = Some(obs);
@@ -457,7 +457,7 @@ impl Run<'_> {
                 let obs = self.observe(None).await?;
                 let prefix = self.take_steers_prefix();
                 let detail = self.settings.image_detail.clone();
-                let msg = observation_message(prefix.as_deref(), &obs, &detail);
+                let msg = observation_message(prefix.as_deref(), &obs, &detail, self.obs.as_ref());
                 self.push_history(msg);
                 self.obs = Some(obs);
             }
@@ -476,14 +476,11 @@ impl Run<'_> {
 
     fn push_history(&self, item: Value) {
         let mut conv = self.agent.conv.lock();
-        let has_image = item
-            .get("content")
-            .and_then(Value::as_array)
-            .is_some_and(|c| c.iter().any(|p| p.get("type").and_then(Value::as_str) == Some("input_image")));
+        let observation = item.get("role").and_then(Value::as_str) == Some("user");
         conv.history.push(item);
-        if has_image {
-            // Only the last few screenshots are ever replayed; free older ones now. Items already
-            // on the server chain are never re-sent while the chain lives, so this is safe.
+        if observation {
+            // Only the last few screenshots and element lists are ever replayed; free older ones
+            // now. Items already on the server chain are never re-sent while the chain lives.
             prune_images(&mut conv.history, KEEP_IMAGES);
         }
     }
@@ -831,7 +828,7 @@ impl Run<'_> {
         let image = image?;
         let map = image.map;
         let monitor = Rect::new(frame.origin.x, frame.origin.y, frame.width as i32, frame.height as i32);
-        let (text, elements, count) = describe(snapshot.as_ref(), &map, monitor, note);
+        let (text, elements, labels, count) = describe(snapshot.as_ref(), &map, monitor, note);
         self.emit(AgentEvent::Observation {
             seq: frame.seq,
             width: map.model_width,
@@ -844,6 +841,7 @@ impl Run<'_> {
             text,
             map,
             elements,
+            labels,
             seq: frame.seq,
         })
     }
@@ -921,9 +919,19 @@ impl Run<'_> {
             Err(e) => return Ok(ToolResult { output: format!("error: {e} (nothing executed)"), observe: false, done: None }),
         };
         if self.settings.review_sensitive {
-            if let Some(kind) = tools::review_kind(args) {
-                if let Some(cancelled) = self.review(kind).await? {
-                    return Ok(cancelled);
+            // The model's flag is one signal; the app's own control names are another, so a
+            // forgotten flag does not skip the review.
+            let mut kind = tools::review_kind(args);
+            let mut targets = Vec::new();
+            for step in &steps {
+                if let Some((rect, label)) = self.click_target(step) {
+                    kind = kind.or_else(|| label.and_then(|(role, name)| tools::sensitive_control(&role, &name)));
+                    targets.push(rect);
+                }
+            }
+            if let Some(kind) = kind {
+                if let Some(stopped) = self.review(kind, &targets).await? {
+                    return Ok(stopped);
                 }
             }
         }
@@ -985,19 +993,62 @@ impl Run<'_> {
         Ok(ToolResult { output: format!("ok ({total} step{})", if total == 1 { "" } else { "s" }), observe, done: None })
     }
 
-    /// Give the user a few seconds to press Esc before a send or permanent delete.
-    /// Returns the tool result to report when they cancel.
-    async fn review(&mut self, kind: &'static str) -> Result<Option<ToolResult>> {
+    /// The control a click step lands on (screen rect) and its role and name, if known.
+    fn click_target(&self, step: &tools::PlannedStep) -> Option<(Rect, Option<(String, String)>)> {
+        let obs = self.obs.as_ref()?;
+        let point = match step.action.as_ref()? {
+            Action::ElementInvoke { element_id } => {
+                let rect = *obs.elements.get(element_id)?;
+                return Some((rect, obs.labels.get(element_id).cloned()));
+            }
+            Action::Click { at, .. } => at.or(step.cursor.map(|(p, _)| p)).or(self.cursor)?,
+            _ => return None,
+        };
+        // The smallest listed control under the point is the one that receives the click.
+        let hit = obs
+            .elements
+            .iter()
+            .filter(|(_, r)| r.contains(point))
+            .min_by_key(|(_, r)| r.w as i64 * r.h as i64);
+        Some(match hit {
+            Some((id, r)) => (*r, obs.labels.get(id).cloned()),
+            None => (Rect::new(point.x - 24, point.y - 24, 48, 48), None),
+        })
+    }
+
+    async fn latest_frame(&self) -> Option<Arc<Frame>> {
+        let screen = self.platform().screen.clone();
+        tokio::task::spawn_blocking(move || screen.latest()).await.ok()?.ok()
+    }
+
+    /// Give the user a few seconds to press Esc before a send, permanent delete or payment.
+    /// Afterwards the targets must still look as they did, so a click never lands on something
+    /// that moved in during the pause. Returns the tool result when nothing should run.
+    async fn review(&mut self, kind: &'static str, targets: &[Rect]) -> Result<Option<ToolResult>> {
         let input = self.platform().input.clone();
         let overlay = self.platform().overlay.clone();
         let escapes = input.escape_presses();
-        let verb = if kind == "send" { "Sending" } else { "Deleting" };
+        let before = if targets.is_empty() { None } else { self.latest_frame().await };
+        let verb = match kind {
+            "send" => "Sending",
+            "purchase" => "Paying",
+            _ => "Deleting",
+        };
         let started = Instant::now();
         let mut shown = 0;
         let mut cancel = self.cancel.clone();
         loop {
             let left = REVIEW_PAUSE.saturating_sub(started.elapsed());
             if left.is_zero() {
+                let after = match before { Some(_) => self.latest_frame().await, None => None };
+                if let (Some(a), Some(b)) = (&before, &after) {
+                    if targets.iter().any(|r| crate::frame::patch_changed(a, b, *r)) {
+                        overlay.caption(None);
+                        self.emit(AgentEvent::Status { text: "Target changed during review".into() });
+                        let output = format!("The target changed during the review, so this {kind} was not run. Check the new screen before trying again.");
+                        return Ok(Some(ToolResult { output, observe: true, done: None }));
+                    }
+                }
                 return Ok(None);
             }
             if input.escape_presses() != escapes {
@@ -1085,7 +1136,7 @@ impl Run<'_> {
         let obs = self.observe_after(None, already_quiet).await?;
         let prefix = self.take_steers_prefix();
         let detail = self.settings.image_detail.clone();
-        let msg = observation_message(prefix.as_deref(), &obs, &detail);
+        let msg = observation_message(prefix.as_deref(), &obs, &detail, self.obs.as_ref());
         self.obs = Some(obs);
         // It must follow the function_call_output in history; `drive` appends it after outputs.
         self.deferred.push(msg);
@@ -1271,6 +1322,13 @@ mod tests {
     async fn act_with(
         input: Arc<PresenceInput>, args: Value, before: impl FnOnce(&Arc<PresenceInput>),
     ) -> (ToolResult, Duration) {
+        act_on(input, args, |_| {}, before).await
+    }
+
+    async fn act_on(
+        input: Arc<PresenceInput>, args: Value, screen: impl FnOnce(&mut Observation),
+        before: impl FnOnce(&Arc<PresenceInput>),
+    ) -> (ToolResult, Duration) {
         let mut platform = null::platform();
         platform.input = input.clone();
         let dir = std::env::temp_dir().join(format!("parachute-agent-{}", uuid::Uuid::new_v4()));
@@ -1293,7 +1351,9 @@ mod tests {
             output_tokens: 0,
             step: 0,
         };
-        run.obs = Some(run.observe(None).await.unwrap());
+        let mut obs = run.observe(None).await.unwrap();
+        screen(&mut obs);
+        run.obs = Some(obs);
         before(&input);
         let t = Instant::now();
         let result = run.tool_act(&args).await.unwrap();
@@ -1325,6 +1385,19 @@ mod tests {
     async fn send_runs_after_the_review_pause() {
         let input = Arc::new(PresenceInput::default());
         let (result, took) = act_with(input.clone(), send_batch(), |_| {}).await;
+        assert!(result.output.starts_with("ok"), "{}", result.output);
+        assert_eq!(input.log.lock().len(), 1);
+        assert!(took >= REVIEW_PAUSE);
+    }
+
+    #[tokio::test]
+    async fn a_send_button_is_reviewed_without_the_model_flag() {
+        let input = Arc::new(PresenceInput::default());
+        let args = serde_json::json!({"steps": [{"do": "click_element", "id": "e7"}]});
+        let (result, took) = act_on(input.clone(), args, |obs| {
+            obs.elements.insert("e7".into(), Rect::new(10, 10, 60, 20));
+            obs.labels.insert("e7".into(), ("button".into(), "Send".into()));
+        }, |_| {}).await;
         assert!(result.output.starts_with("ok"), "{}", result.output);
         assert_eq!(input.log.lock().len(), 1);
         assert!(took >= REVIEW_PAUSE);
