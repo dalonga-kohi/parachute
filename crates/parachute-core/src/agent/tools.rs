@@ -17,7 +17,7 @@ pub fn tool_schema() -> Value {
         "properties": {
             "do": {"type": "string", "enum": [
                 "click", "click_element", "move", "hover", "drag", "scroll", "type", "set_value",
-                "key", "focus_element", "focus_window", "launch", "wait"
+                "key", "scroll_into_view", "focus_element", "focus_window", "launch", "wait"
             ]},
             "x": xy, "y": xy,
             "button": {"type": "string", "enum": ["left", "right", "middle"]},
@@ -28,6 +28,7 @@ pub fn tool_schema() -> Value {
             "dx": {"type": "integer", "description": "wheel notches, + = right"},
             "text": {"type": "string"},
             "keys": {"type": "array", "items": {"type": "string"}, "description": "chord, e.g. [\"ctrl\",\"l\"], [\"enter\"], [\"win\",\"r\"]"},
+            "repeat": {"type": "integer", "minimum": 1, "maximum": 32, "description": "key step only, e.g. Tab 4 times to navigate a form"},
             "hwnd": {"type": "integer"},
             "target": {"type": "string", "description": "app name, path, URL or ms-settings: URI"},
             "args": {"type": "string"},
@@ -227,6 +228,13 @@ pub fn plan_step(
             p.ripple = Some((at, b));
             p.caption = "Clicking";
         }
+        "scroll_into_view" => {
+            let id = string(step, "id")?;
+            element(elements, id)?;
+            p.summary = format!("scroll {id} into view");
+            p.action = Some(Action::ElementScrollIntoView { element_id: id.to_string() });
+            p.caption = "Scrolling";
+        }
         "click_element" => {
             let id = string(step, "id")?;
             let c = element(elements, id)?.center();
@@ -365,7 +373,15 @@ pub fn plan_act(
         if let Some((c, _)) = p.cursor {
             cursor = Some(c);
         }
-        out.push(p);
+        let repeat = match s.get("repeat") {
+            None => 1,
+            Some(n) if matches!(p.action, Some(Action::KeyCombo { .. })) => n.as_u64()
+                .filter(|n| (1..=32).contains(n))
+                .ok_or_else(|| anyhow!("step {}: repeat must be an integer from 1 to 32", i + 1))?,
+            Some(_) => bail!("step {}: repeat is only supported for key steps", i + 1),
+        };
+        // Preserve cancellation and error reporting between individual presses.
+        out.extend(std::iter::repeat_n(p, repeat as usize));
     }
     Ok((out, observe))
 }
@@ -456,6 +472,32 @@ mod tests {
         assert_eq!(base_name("act"), "act");
         assert_eq!(base_name("computer.act"), "act");
         assert_eq!(base_name("computer__done"), "done");
+    }
+
+    #[test]
+    fn repeat_keys_in_order_and_reject_invalid_batches() {
+        let plan = |steps: Value| plan_act(&json!({"steps":steps}), &map(), &HashMap::new(), None);
+        let (steps, _) = plan(json!([
+            {"do":"key","keys":["shift","tab"],"repeat":4},
+            {"do":"key","keys":["enter"]}
+        ])).unwrap();
+        assert_eq!(steps.len(), 5);
+        assert!(steps[..4].iter().all(|s| s.summary == "shift+tab"));
+        assert_eq!(steps[4].summary, "enter");
+        for bad in [json!(0), json!(33), json!(1.5)] {
+            assert!(plan(json!([{"do":"key","keys":["tab"],"repeat":bad}])).is_err());
+        }
+        assert!(plan(json!([{"do":"wait","ms":1,"repeat":2}])).is_err());
+    }
+
+    #[test]
+    fn scroll_into_view_requires_a_current_element() {
+        let step = json!({"do":"scroll_into_view","id":"e1"});
+        let mut elements = HashMap::new();
+        assert!(plan_step(&step, &map(), &elements, None).is_err());
+        elements.insert("e1".into(), Rect::new(0, 0, 20, 10));
+        let plan = plan_step(&step, &map(), &elements, None).unwrap();
+        assert_eq!(plan.action, Some(Action::ElementScrollIntoView { element_id: "e1".into() }));
     }
 
     #[test]

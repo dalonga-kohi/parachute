@@ -11,6 +11,9 @@ enter). Only stop to observe when you need to see the result.
 - Prefer element ids (click_element, set_value, focus_element) over coordinates: they are exact and \
 don't move the user's mouse. Use coordinates for anything not in the element list. Use `hover` \
 before clicking things that only appear on mouse-over (menus, tooltips).
+- For a partially visible element try scroll_into_view with its id. If unsupported, scroll over the \
+target pane. Observe after layout changes before using new coordinates or element ids.
+- In apps without useful element ids, use shortcuts, Tab navigation or screenshot coordinates.
 - Prefer keyboard shortcuts and direct routes: win+r, launch with an app name/URL/ms-settings: URI, \
 ctrl+l for the address bar, alt+tab, ctrl+f.
 - After acting, check the new observation; if something didn't work, try a different approach \

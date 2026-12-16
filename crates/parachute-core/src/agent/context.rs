@@ -1,6 +1,8 @@
 //! Observation formatting, conversation history and request building.
 
-use crate::frame::ModelSpace;
+use crate::frame::{ModelSpace, encode_for_model, data_url};
+use crate::types::Frame;
+use std::sync::{Arc, Weak};
 use crate::types::{Rect, UiSnapshot, WindowInfo};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -9,10 +11,41 @@ use std::fmt::Write as _;
 pub const MAX_ELEMENT_LINES: usize = 250;
 pub const OMITTED_IMAGE: &str = "[older screenshot omitted]";
 
+/// Reuse the encoded pixels only. UI elements and steering text stay live.
+/// A monitor switch can recycle sequence numbers, so compare allocation identity.
+/// Weak keeps the allocation identity without retaining the raw frame buffer.
+#[derive(Clone, Debug)]
+pub struct Screenshot {
+    source: Weak<Frame>,
+    edge: u32,
+    quality: u8,
+    url: Arc<String>,
+    pub bytes: usize,
+    pub map: ModelSpace,
+}
+
+impl Screenshot {
+    pub fn encode(frame: &Arc<Frame>, edge: u32, quality: u8) -> crate::Result<Self> {
+        let enc = encode_for_model(frame, edge, quality)?;
+        Ok(Self {
+            source: Arc::downgrade(frame),
+            edge,
+            quality,
+            url: Arc::new(data_url(&enc.jpeg)),
+            bytes: enc.jpeg.len(),
+            map: enc.map,
+        })
+    }
+
+    pub fn matches(&self, frame: &Arc<Frame>, edge: u32, quality: u8) -> bool {
+        self.edge == edge && self.quality == quality && self.source.as_ptr() == Arc::as_ptr(frame)
+    }
+}
+
 /// A processed observation ready to go into the conversation.
 #[derive(Clone, Debug)]
 pub struct Observation {
-    pub image_url: String,
+    pub image: Screenshot,
     pub text: String,
     pub map: ModelSpace,
     /// Element id → screen-space rect (for cursor animation and validation).
@@ -108,7 +141,7 @@ pub fn observation_message(prefix: Option<&str>, obs: &Observation, detail: &str
     };
     json!({"type": "message", "role": "user", "content": [
         {"type": "input_text", "text": text},
-        {"type": "input_image", "image_url": obs.image_url, "detail": detail}
+        {"type": "input_image", "image_url": obs.image.url.as_str(), "detail": detail}
     ]})
 }
 
@@ -207,10 +240,11 @@ pub fn build_request(p: &RequestParams<'_>, input: Vec<Value>) -> Value {
     let mut body = json!({
         "model": p.model,
         "instructions": p.instructions,
-        "input": input,
         "tools": [p.tools],
         "parallel_tool_calls": false,
     });
+    // Move the screenshot payloads instead of serializing them into another Value.
+    body["input"] = Value::Array(input);
     if !p.reasoning_effort.is_empty() {
         body["reasoning"] = json!({"effort": p.reasoning_effort});
     }

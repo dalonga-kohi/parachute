@@ -8,9 +8,9 @@ For personal use.
 
 OpenAI's Skydive streams live video and audio of your desktop to the model through infrastructure that outside apps can't use. Parachute instead uses the official *Sign in with ChatGPT* route for open-source apps, which accepts **text and images only** (no audio, no video, no hosted computer-use tool). Parachute gets close to Skydive's speed with these choices:
 
-- **Continuous local capture.** DXGI Desktop Duplication runs at the display refresh rate. A frame goes to the model only when the screen has changed and settled. There are no fixed sleeps, and while the screen settles only change counters are watched: pixels are copied off the GPU once, for the frame that is sent.
-- **UI Automation.** Each observation includes the window's real controls (buttons, fields, links) with ids. The model can act on a control directly, with no pixel guessing and no mouse movement.
-- **Batched actions.** One model call can click, type and press keys in sequence.
+- **Continuous local capture.** Parachute watches screen changes while the UI settles and copies the final frame from the GPU. When the same frame is still current, it reuses the encoded screenshot and refreshes the list of controls. A watch that has already seen a full quiet period can skip a second wait.
+- **UI Automation.** Parachute can interact with controls by ID and scroll partially visible items into view when the app supports it. Keyboard shortcuts and pointer input are available for custom interfaces.
+- **Batched actions.** One model call can click, type and press keys in sequence. A key step can repeat up to 32 times, with cancellation checked between presses.
 - **One persistent WebSocket** to the Responses API, with incremental turns and mid-turn steering, so you can redirect the model while it works.
 - **Its own cursor.** The agent has a separate on-screen cursor. Your mouse is only borrowed for the instant of a real click, then put back.
 - **Local speech recognition** (Windows speech) for voice commands. Replies can be spoken aloud.

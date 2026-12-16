@@ -16,7 +16,6 @@ pub use prompt::INSTRUCTIONS;
 pub use tools::tool_schema;
 
 use crate::config::Settings;
-use crate::frame::{data_url, encode_for_model};
 use crate::openai::{ModelClient, ResponsesSession};
 use crate::platform::Platform;
 use crate::types::{AgentEvent, CursorState, Frame, Point, Rect, SnapshotOptions, UiSnapshot};
@@ -24,7 +23,7 @@ use crate::Result;
 use anyhow::{anyhow, bail};
 use context::{
     build_request, describe, function_output, observation_message, prune_images, replayable,
-    trim_history, user_text, Observation, RequestParams,
+    trim_history, user_text, Observation, RequestParams, Screenshot,
 };
 use parking_lot::{Mutex, RwLock};
 use serde_json::Value;
@@ -376,7 +375,13 @@ impl Run<'_> {
                 if self.cancelled() {
                     return Err(Cancelled.into());
                 }
+                let before = self.deferred.len();
                 let r = self.run_tool(call).await?;
+                // A watch covers preceding actions only. Later actions may
+                // require another observation even in the same model turn.
+                if self.deferred.len() > before {
+                    need_observe = false;
+                }
                 need_observe |= r.observe;
                 outputs.push(function_output(&call.call_id, &r.output));
                 if r.done.is_some() {
@@ -393,7 +398,6 @@ impl Run<'_> {
                 self.push_history(o);
             }
             let deferred = std::mem::take(&mut self.deferred);
-            let observed_by_tool = !deferred.is_empty();
             for m in deferred {
                 self.push_history(m);
             }
@@ -411,7 +415,7 @@ impl Run<'_> {
             }
 
             let t_obs = Instant::now();
-            if need_observe && !observed_by_tool {
+            if need_observe {
                 let obs = self.observe(None).await?;
                 let prefix = self.take_steers_prefix();
                 let detail = self.settings.image_detail.clone();
@@ -698,7 +702,7 @@ impl Run<'_> {
     /// the sequence number it started at; it is used only if the screen did not change after
     /// that, so the element ids always describe the UI in the screenshot. In the common case it
     /// finishes inside the rest of the quiet window and costs no extra time.
-    async fn settle(&self) -> Result<(Arc<Frame>, Option<Snapshot>)> {
+    async fn settle(&self, already_quiet: Option<u64>) -> Result<(Arc<Frame>, Option<Snapshot>)> {
         let s = &self.settings;
         let screen = self.platform().screen.clone();
         let quiet = Duration::from_millis(s.settle_quiet_ms as u64);
@@ -716,8 +720,10 @@ impl Run<'_> {
         let mut seq = tokio::task::spawn_blocking(move || sc.current_seq())
             .await
             .map_err(|e| anyhow!("capture task: {e}"))??;
+        // A timed-out watch already observed a full quiet window. Recheck
+        // the sequence so a change at the timeout boundary still settles.
         let mut snap: Option<Snapshot> = None;
-        loop {
+        while already_quiet != Some(seq) {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -747,11 +753,23 @@ impl Run<'_> {
     }
 
     async fn observe(&self, note: Option<&str>) -> Result<Observation> {
+        self.observe_after(note, None).await
+    }
+
+    async fn observe_after(&self, note: Option<&str>, already_quiet: Option<u64>) -> Result<Observation> {
         let s = &self.settings;
-        let (frame, speculative) = self.settle().await?;
+        let (frame, speculative) = self.settle(already_quiet).await?;
         let (max_edge, quality) = (s.max_image_edge, s.jpeg_quality);
-        let f = frame.clone();
-        let enc = tokio::task::spawn_blocking(move || encode_for_model(&f, max_edge, quality));
+        let cached = self.obs.as_ref().map(|o| &o.image)
+            .filter(|img| img.matches(&frame, max_edge, quality));
+        let encode = async {
+            if let Some(image) = cached {
+                return Ok::<_, anyhow::Error>(image.clone());
+            }
+            let f = frame.clone();
+            tokio::task::spawn_blocking(move || Screenshot::encode(&f, max_edge, quality))
+                .await.map_err(|e| anyhow!("encode task: {e}"))?
+        };
         let snap = match speculative {
             Some((tag, h)) if tag == frame.seq => Some(h),
             // Stale (the screen changed after it started) or never started: take a fresh one
@@ -759,24 +777,27 @@ impl Run<'_> {
             _ if s.include_ui_tree => Some(self.start_snapshot(frame.seq).1),
             _ => None,
         };
-        let snapshot = match snap {
-            Some(h) => h.await.ok().and_then(|r| r.ok()),
-            None => None,
-        };
-        let enc = enc.await.map_err(|e| anyhow!("encode task: {e}"))??;
+        let (image, snapshot) = tokio::join!(encode, async {
+            match snap {
+                Some(h) => h.await.ok().and_then(|r| r.ok()),
+                None => None,
+            }
+        });
+        let image = image?;
+        let map = image.map;
         let monitor = Rect::new(frame.origin.x, frame.origin.y, frame.width as i32, frame.height as i32);
-        let (text, elements, count) = describe(snapshot.as_ref(), &enc.map, monitor, note);
+        let (text, elements, count) = describe(snapshot.as_ref(), &map, monitor, note);
         self.emit(AgentEvent::Observation {
             seq: frame.seq,
-            width: enc.width,
-            height: enc.height,
+            width: map.model_width,
+            height: map.model_height,
             elements: count,
-            bytes: enc.jpeg.len(),
+            bytes: image.bytes,
         });
         Ok(Observation {
-            image_url: data_url(&enc.jpeg),
+            image,
             text,
-            map: enc.map,
+            map,
             elements,
             seq: frame.seq,
         })
@@ -928,15 +949,19 @@ impl Run<'_> {
         let screen = self.platform().screen.clone();
         let timeout = Duration::from_secs_f64(secs);
         // Sequence numbers only: the observation below reads the pixels once, after settling.
+        let started = Instant::now();
         let wait = tokio::task::spawn_blocking(move || screen.wait_seq(since, timeout));
         let mut cancel = self.cancel.clone();
-        let changed = tokio::select! {
-            r = wait => r.map_err(|e| anyhow!("watch task: {e}"))?.map(|s| s.is_some()).unwrap_or(false),
+        let outcome = tokio::select! {
+            r = wait => r.map_err(|e| anyhow!("watch task: {e}"))?,
             _ = cancel.changed() => return Err(Cancelled.into()),
         };
-        let note = if changed { "Screen changed." } else { "No change." };
+        let quiet = Duration::from_millis(self.settings.settle_quiet_ms as u64);
+        let already_quiet = (matches!(outcome, Ok(None)) && timeout >= quiet && started.elapsed() >= timeout)
+            .then_some(since);
+        let note = if matches!(outcome, Ok(Some(_))) { "Screen changed." } else { "No change." };
         // `watch` carries its own observation so the loop doesn't capture twice.
-        let obs = self.observe(None).await?;
+        let obs = self.observe_after(None, already_quiet).await?;
         let prefix = self.take_steers_prefix();
         let detail = self.settings.image_detail.clone();
         let msg = observation_message(prefix.as_deref(), &obs, &detail);
@@ -955,12 +980,24 @@ mod tests {
     use crate::types::{MonitorInfo, WindowInfo};
     use std::sync::atomic::AtomicUsize;
 
+    #[test]
+    fn cached_image_requires_identical_frame_and_encoding_settings() {
+        let screen = null::NullScreen::new(64, 48);
+        let frame = screen.latest().unwrap();
+        let image = Screenshot::encode(&frame, 64, 80).unwrap();
+        assert!(image.matches(&screen.latest().unwrap(), 64, 80));
+        assert!(!image.matches(&frame, 32, 80));
+        assert!(!image.matches(&frame, 64, 75));
+        assert!(!image.matches(&Arc::new((*frame).clone()), 64, 80));
+    }
+
     /// A screen that changes every `every` until `busy_for` has passed, then stays still.
     /// Counts pixel readbacks (`latest` / `wait_change`).
     struct ScriptedScreen {
         start: Instant,
         every: Duration,
         busy_for: Duration,
+        waits: AtomicUsize,
         readbacks: AtomicUsize,
     }
 
@@ -970,6 +1007,7 @@ mod tests {
                 start: Instant::now(),
                 every: Duration::from_millis(every_ms),
                 busy_for: Duration::from_millis(busy_ms),
+                waits: AtomicUsize::new(0),
                 readbacks: AtomicUsize::new(0),
             })
         }
@@ -1005,6 +1043,7 @@ mod tests {
             Ok(self.seq_now())
         }
         fn wait_seq(&self, since: u64, timeout: Duration) -> Result<Option<u64>> {
+            self.waits.fetch_add(1, Ordering::SeqCst);
             let deadline = Instant::now() + timeout;
             loop {
                 let s = self.seq_now();
@@ -1043,6 +1082,12 @@ mod tests {
     }
 
     async fn observe_with(screen: Arc<ScriptedScreen>, quiet_ms: u32, max_ms: u32) -> (Observation, Duration) {
+        observe_after_watch(screen, quiet_ms, max_ms, None).await
+    }
+
+    async fn observe_after_watch(
+        screen: Arc<ScriptedScreen>, quiet_ms: u32, max_ms: u32, quiet_seq: Option<u64>,
+    ) -> (Observation, Duration) {
         let mut platform = null::platform();
         platform.screen = screen.clone();
         platform.ui = Arc::new(TaggingUi(screen));
@@ -1067,9 +1112,20 @@ mod tests {
             step: 0,
         };
         let t = Instant::now();
-        let obs = run.observe(None).await.unwrap();
+        let obs = run.observe_after(None, quiet_seq).await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
         (obs, t.elapsed())
+    }
+
+    #[tokio::test]
+    async fn quiet_watch_only_skips_settling_for_the_same_sequence() {
+        let screen = ScriptedScreen::new(10, 0);
+        let seq = screen.seq_now();
+        let (_, fast) = observe_after_watch(screen.clone(), 140, 1500, Some(seq)).await;
+        assert_eq!(screen.waits.load(Ordering::SeqCst), 0);
+        let (_, changed) = observe_after_watch(screen.clone(), 140, 1500, Some(seq - 1)).await;
+        assert!(screen.waits.load(Ordering::SeqCst) > 0);
+        eprintln!("after watch: same frame {fast:?}, changed frame {changed:?}");
     }
 
     #[tokio::test]

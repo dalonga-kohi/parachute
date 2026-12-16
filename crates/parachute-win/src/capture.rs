@@ -43,7 +43,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Gdi::{
     BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW, HDC,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GdiFlush, GetDC, GetMonitorInfoW, HDC,
     HGDIOBJ, HMONITOR, MONITORINFO, MONITORINFOEXW, ReleaseDC, SRCCOPY, SelectObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
@@ -637,14 +637,19 @@ fn gdi_loop(shared: &Shared, mon: &MonitorHandle) -> Result<()> {
                 result = Err(e.into());
                 break;
             }
-            let cur = std::slice::from_raw_parts(bits as *const u8, len);
+            // Finish pending DIB writes before reading. BI_RGB reserves the fourth
+            // byte and may return zero there even when the visible pixels match.
+            if let Err(e) = GdiFlush().ok() {
+                result = Err(e.into());
+                break;
+            }
+            let cur = std::slice::from_raw_parts_mut(bits as *mut u8, len);
+            for alpha in cur.iter_mut().skip(3).step_by(4) {
+                *alpha = 255;
+            }
             let changed = prev.as_ref().is_none_or(|p| p.as_slice() != cur);
             if changed {
-                let mut buf = cur.to_vec();
-                for a in buf.iter_mut().skip(3).step_by(4) {
-                    *a = 255;
-                }
-                let buf = Arc::new(buf);
+                let buf = Arc::new(cur.to_vec());
                 prev = Some(buf.clone());
                 // GDI path always has pixels in hand: bump and publish together.
                 let seq = {
