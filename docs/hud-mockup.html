@@ -46,20 +46,18 @@
   .blob.shake { animation: shake .45s; }
   @keyframes shake { 20%,60% { transform: translateX(-3px) } 40%,80% { transform: translateX(3px) } }
 
-  /* Same look as the command panel's prompt: glass card, inner pill, round white button. */
-  .glass {
-    background: linear-gradient(180deg, oklch(1 0 0 / .07), oklch(1 0 0 / .02)), oklch(0.16 0 0 / .72);
-    backdrop-filter: blur(28px) saturate(140%); -webkit-backdrop-filter: blur(28px) saturate(140%);
-    border: 1px solid oklch(1 0 0 / .09);
-    box-shadow: 0 24px 60px -20px #0009, inset 0 1px 0 oklch(1 0 0 / .06);
-  }
-  .card { width: 100%; border-radius: 28px; padding: 8px; transition: opacity .35s, transform .35s cubic-bezier(.2,.8,.2,1); }
-  .card.hidden { opacity: 0; transform: translateY(-6px) scale(.97); pointer-events: none; }
+  /* The command panel's prompt pill on its own: one surface, in the pill's colour, round white button. */
   .prompt {
-    display: flex; align-items: flex-end; gap: 8px; border-radius: 22px;
-    background: oklch(1 0 0 / .06); padding: 8px 8px 8px 16px; transition: background .2s; cursor: text;
+    width: 100%; display: flex; align-items: flex-end; gap: 8px; border-radius: 24px;
+    padding: 8px 8px 8px 18px; cursor: text;
+    background: oklch(0.25 0 0 / .74);
+    backdrop-filter: blur(28px) saturate(140%); -webkit-backdrop-filter: blur(28px) saturate(140%);
+    border: 1px solid oklch(1 0 0 / .08);
+    box-shadow: 0 20px 50px -20px #0009, inset 0 1px 0 oklch(1 0 0 / .06);
+    transition: background .2s, opacity .35s, transform .35s cubic-bezier(.2,.8,.2,1);
   }
-  .prompt:focus-within { background: oklch(1 0 0 / .09); }
+  .prompt:focus-within { background: oklch(0.28 0 0 / .78); }
+  .prompt.hidden { opacity: 0; transform: translateY(-6px) scale(.97); pointer-events: none; }
   .field { display: grid; flex: 1; min-width: 0; padding: 6px 0; }
   .field > * { grid-area: 1 / 1; }
   textarea {
@@ -104,7 +102,7 @@
 <body>
 <header>
   <h1>Parachute · minimal HUD</h1>
-  <p>An abstract blob at the top of the screen with the prompt underneath, styled like the command panel's prompt. The prompt shows one line at a time: what you are saying, what Parachute is doing, or its reply. Drag the HUD anywhere; it starts at the top centre. Click the blob to open the full panel. The prompt also takes typed tasks.</p>
+  <p>An abstract blue blob at the top of the screen with the command panel's prompt pill underneath. The prompt shows one line at a time: what you are saying, what Parachute is doing, or its reply. Drag the HUD anywhere; it starts at the top centre. Click the blob to open the full panel. The prompt also takes typed tasks.</p>
 </header>
 
 <div class="screen" id="screen">
@@ -115,28 +113,29 @@
     <div class="blob" id="blob" title="Open Parachute">
       <svg viewBox="-50 -50 100 100" aria-hidden>
         <defs>
-          <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7" /></filter>
-          <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="9" /></filter>
-          <radialGradient id="body" cx="38%" cy="30%" r="80%">
-            <stop offset="0" stop-color="oklch(0.3 0 0)" />
-            <stop offset=".55" stop-color="oklch(0.1 0 0)" />
-            <stop offset="1" stop-color="oklch(0 0 0)" />
+          <filter id="soft" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="6" /></filter>
+          <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="8" /></filter>
+          <filter id="spec" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="2.2" /></filter>
+          <radialGradient id="body" cx="36%" cy="28%" r="78%">
+            <stop id="s0" offset="0" />
+            <stop id="s1" offset=".55" />
+            <stop id="s2" offset="1" />
           </radialGradient>
           <clipPath id="clip"><path id="clipPath" /></clipPath>
         </defs>
         <path id="halo" filter="url(#glow)" />
         <path id="shape" fill="url(#body)" />
         <g clip-path="url(#clip)">
-          <circle id="l1" r="16" filter="url(#soft)" />
-          <circle id="l2" r="12" filter="url(#soft)" />
-          <circle id="l3" r="9" filter="url(#soft)" fill="white" />
+          <circle id="depth" r="22" filter="url(#soft)" />
+          <circle id="l1" r="16" filter="url(#soft)" style="mix-blend-mode: screen" />
+          <circle id="l2" r="12" filter="url(#soft)" style="mix-blend-mode: screen" />
+          <circle id="l3" r="8" filter="url(#soft)" fill="white" style="mix-blend-mode: screen" />
+          <ellipse id="specular" rx="11" ry="6" fill="white" filter="url(#spec)" />
         </g>
-        <path id="rim" fill="none" stroke-width="1" />
-        <ellipse cx="-10" cy="-17" rx="11" ry="5" fill="white" opacity=".10" transform="rotate(-25 -10 -17)" />
+        <path id="rim" fill="none" stroke-width=".8" />
       </svg>
     </div>
 
-    <div class="card glass" id="card">
       <div class="prompt" id="prompt">
         <div class="field">
           <textarea id="input" rows="1" placeholder="Ask Parachute…" aria-label="Task"></textarea>
@@ -146,7 +145,6 @@
           <svg id="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
         </button>
       </div>
-    </div>
   </div>
 </div>
 
@@ -164,11 +162,9 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
-const hud = $("hud"), blobEl = $("blob"), card = $("card"), live = $("live"), input = $("input"), send = $("send"), icon = $("icon");
+const hud = $("hud"), blobEl = $("blob"), live = $("live"), input = $("input"), send = $("send"), icon = $("icon");
 const shape = $("shape"), rim = $("rim"), halo = $("halo"), clip = $("clipPath"), l1 = $("l1"), l2 = $("l2"), l3 = $("l3");
-const C = {
-  white: [0.98, 0, 0], accent: [0.82, 0.14, 200], violet: [0.72, 0.13, 275], danger: [0.72, 0.16, 25],
-};
+const s0 = $("s0"), s1 = $("s1"), s2 = $("s2"), depth = $("depth"), specular = $("specular");
 const ok = ([l, c, h], a = 1) => `oklch(${l} ${c} ${h} / ${a})`;
 const mix = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
 
@@ -177,7 +173,8 @@ const mix = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[
  * swells and roughens it. Lights drift inside, clipped to the shape: still when idle, orbiting when
  * thinking, racing when acting. */
 const N = 9;
-let state = "idle", energy = 0, angle = 0, tint = C.white.slice(), tintB = C.white.slice(), activeK = 0;
+let state = "idle", energy = 0, angle = 0, activeK = 0, la = .45, lb = .4;
+const pal = { hi: [0.9, 0.06, 245], mid: [0.66, 0.16, 256], lo: [0.44, 0.17, 268], a: [0.86, 0.12, 212], b: [0.72, 0.16, 292] };
 function blobD(t, r, amp, wob) {
   const pts = [];
   for (let i = 0; i < N; i++) {
@@ -212,26 +209,43 @@ function frame(now) {
   const spin = { idle: 0.15, listening: 0.5, thinking: 2.2, acting: 4.5, speaking: 0.8, error: 0.2 }[state];
   angle += dt * spin;
 
-  const want = { idle: C.white, listening: C.accent, thinking: C.white, acting: C.accent, speaking: C.accent, error: C.danger }[state];
-  const wantB = { idle: C.white, listening: C.violet, thinking: C.violet, acting: C.white, speaking: C.violet, error: C.danger }[state];
-  tint = mix(tint, want, Math.min(1, dt * 4)); tintB = mix(tintB, wantB, Math.min(1, dt * 4));
-  activeK += ((state === "idle" ? 0 : 1) - activeK) * Math.min(1, dt * 4);
+  // Palette: pale periwinkle → vivid blue → indigo, with cyan and violet lights. Error warms it.
+  const P = state === "error"
+    ? { hi: [0.88, 0.07, 25], mid: [0.68, 0.17, 22], lo: [0.46, 0.15, 12], a: [0.86, 0.1, 50], b: [0.7, 0.16, 0] }
+    : { hi: [0.9, 0.06, 245], mid: [0.66, 0.16, 256], lo: [0.44, 0.17, 268], a: [0.86, 0.12, 212], b: [0.72, 0.16, 292] };
+  const k = Math.min(1, dt * 4);
+  pal.hi = mix(pal.hi, P.hi, k); pal.mid = mix(pal.mid, P.mid, k); pal.lo = mix(pal.lo, P.lo, k);
+  pal.a = mix(pal.a, P.a, k); pal.b = mix(pal.b, P.b, k);
+  activeK += ((state === "idle" ? 0 : 1) - activeK) * k;
+  // Idle is a touch quieter: slightly less chroma and light.
+  const calm = (c) => [c[0] - 0.04 * (1 - activeK), c[1] * (0.8 + 0.2 * activeK), c[2]];
+  s0.setAttribute("stop-color", ok(calm(pal.hi)));
+  s1.setAttribute("stop-color", ok(calm(pal.mid)));
+  s2.setAttribute("stop-color", ok(calm(pal.lo)));
 
   const r = 32 + energy * 5 + Math.sin(t * 1.2) * 0.6;
   const d = blobD(T, r, 1.4 + energy * 5.5, 1 + energy);
   shape.setAttribute("d", d); rim.setAttribute("d", d); clip.setAttribute("d", d);
-  halo.setAttribute("d", blobD(T + 0.4, r - 2, 3 + energy * 6, 1));
-  halo.setAttribute("fill", ok(tint, 0.12 + 0.45 * activeK * (0.4 + energy)));
-  rim.setAttribute("stroke", ok(tint, 0.18 + 0.5 * activeK));
+  halo.setAttribute("d", blobD(T + 0.4, r - 1, 2 + energy * 6, 1));
+  halo.setAttribute("fill", ok(pal.mid, 0.28 + 0.4 * activeK * (0.5 + energy)));
+  rim.setAttribute("stroke", ok([0.97, 0.03, 240], 0.18 + 0.12 * activeK));
 
-  const orbit = (k, rad, ph) => [Math.cos(angle * k + ph) * rad, Math.sin(angle * k * 1.13 + ph) * rad];
-  const [x1, y1] = orbit(1, 10 + energy * 6, 0), [x2, y2] = orbit(-1.4, 12, 2.1), [x3, y3] = orbit(0.8, 7, 4.2);
-  l1.setAttribute("cx", x1); l1.setAttribute("cy", y1); l1.setAttribute("r", 14 + energy * 8);
-  l2.setAttribute("cx", x2); l2.setAttribute("cy", y2); l2.setAttribute("r", 11 + energy * 6);
+  const orbit = (m, rad, ph) => [Math.cos(angle * m + ph) * rad, Math.sin(angle * m * 1.13 + ph) * rad];
+  const [x1, y1] = orbit(1, 11 + energy * 6, 0), [x2, y2] = orbit(-1.4, 13, 2.1), [x3, y3] = orbit(0.8, 8, 4.2);
+  l1.setAttribute("cx", x1); l1.setAttribute("cy", y1); l1.setAttribute("r", 13 + energy * 9);
+  l2.setAttribute("cx", x2); l2.setAttribute("cy", y2); l2.setAttribute("r", 12 + energy * 6);
   l3.setAttribute("cx", x3); l3.setAttribute("cy", y3);
-  l1.setAttribute("fill", ok(tint, 0.35 + 0.55 * activeK));
-  l2.setAttribute("fill", ok(tintB, 0.25 + 0.5 * activeK));
-  l3.setAttribute("opacity", 0.08 + 0.3 * activeK * energy);
+  const wa = { idle: .45, listening: .95, thinking: .55, acting: .95, speaking: .85, error: .7 }[state];
+  const wb = { idle: .4, listening: .55, thinking: .95, acting: .5, speaking: .8, error: .6 }[state];
+  la += (wa - la) * k; lb += (wb - lb) * k;
+  l1.setAttribute("fill", ok(pal.a, la));
+  l2.setAttribute("fill", ok(pal.b, lb));
+  l3.setAttribute("opacity", 0.12 + 0.35 * activeK * energy);
+  depth.setAttribute("cx", 14 + Math.sin(T * .7) * 2); depth.setAttribute("cy", 18 + Math.cos(T * .6) * 2);
+  depth.setAttribute("fill", ok(pal.lo, 0.55));
+  specular.setAttribute("cx", -11 + Math.sin(T * .5)); specular.setAttribute("cy", -17 + Math.cos(T * .4));
+  specular.setAttribute("transform", "rotate(-28 -11 -17)");
+  specular.setAttribute("opacity", 0.38);
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
