@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Parachute · minimal HUD mockup</title>
+<style>
+  :root {
+    --fg: oklch(0.98 0 0);
+    --muted: oklch(1 0 0 / 0.55);
+    --accent: oklch(0.82 0.14 200);
+    --danger: oklch(0.72 0.16 25);
+    font-family: "Segoe UI Variable Text", "Segoe UI Variable", Inter, "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; color: var(--fg); -webkit-font-smoothing: antialiased; }
+  body { background: oklch(0.14 0.01 250); display: grid; grid-template-rows: auto 1fr auto; min-height: 700px; overflow: hidden; }
+  header { padding: 20px 28px 12px; }
+  header h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  header p { margin: 4px 0 0; font-size: 13px; color: var(--muted); max-width: 760px; line-height: 1.45; }
+
+  /* A fake screen for the HUD to float over. */
+  .screen {
+    position: relative; margin: 0 28px; border-radius: 14px; overflow: hidden;
+    background:
+      radial-gradient(1100px 600px at 15% 25%, oklch(0.45 0.09 260 / .6), transparent 60%),
+      radial-gradient(900px 500px at 85% 95%, oklch(0.5 0.1 200 / .5), transparent 60%),
+      oklch(0.24 0.02 250);
+    box-shadow: inset 0 0 0 1px oklch(1 0 0 / .08);
+  }
+  .appwin { position: absolute; left: 8%; top: 22%; width: 50%; height: 64%; border-radius: 12px; background: oklch(0.97 0 0 / .92); box-shadow: 0 30px 80px -30px #000a; overflow: hidden; }
+  .appwin .bar { height: 32px; background: oklch(0.92 0 0); }
+  .appwin .line { height: 10px; margin: 16px 22px 0; border-radius: 6px; background: oklch(0.88 0 0); }
+  .appwin .line:nth-child(odd) { width: 60%; }
+  .taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 40px; background: oklch(0.12 0.01 250 / .85); }
+
+  /* ---------------- HUD ---------------- */
+  .hud {
+    position: absolute; left: 50%; top: 16px; width: 440px; margin-left: -220px;
+    display: flex; flex-direction: column; align-items: center; gap: 2px;
+    cursor: grab; touch-action: none;
+  }
+  .hud.dragging { cursor: grabbing; }
+  .blob { width: 104px; height: 104px; position: relative; }
+  .blob svg { width: 100%; height: 100%; overflow: visible; display: block; }
+  .blob.shake { animation: shake .45s; }
+  @keyframes shake { 20%,60% { transform: translateX(-3px) } 40%,80% { transform: translateX(3px) } }
+
+  /* Same look as the command panel's prompt: glass card, inner pill, round white button. */
+  .glass {
+    background: linear-gradient(180deg, oklch(1 0 0 / .07), oklch(1 0 0 / .02)), oklch(0.16 0 0 / .72);
+    backdrop-filter: blur(28px) saturate(140%); -webkit-backdrop-filter: blur(28px) saturate(140%);
+    border: 1px solid oklch(1 0 0 / .09);
+    box-shadow: 0 24px 60px -20px #0009, inset 0 1px 0 oklch(1 0 0 / .06);
+  }
+  .card { width: 100%; border-radius: 28px; padding: 8px; transition: opacity .35s, transform .35s cubic-bezier(.2,.8,.2,1); }
+  .card.hidden { opacity: 0; transform: translateY(-6px) scale(.97); pointer-events: none; }
+  .prompt {
+    display: flex; align-items: flex-end; gap: 8px; border-radius: 22px;
+    background: oklch(1 0 0 / .06); padding: 8px 8px 8px 16px; transition: background .2s; cursor: text;
+  }
+  .prompt:focus-within { background: oklch(1 0 0 / .09); }
+  .field { display: grid; flex: 1; min-width: 0; padding: 6px 0; }
+  .field > * { grid-area: 1 / 1; }
+  textarea {
+    display: block; width: 100%; resize: none; border: 0; outline: 0; background: transparent; color: var(--fg);
+    font: inherit; font-size: 15px; line-height: 24px; height: 24px; padding: 0;
+  }
+  textarea::placeholder { color: var(--muted); }
+  /* Live line (your speech, the reply, or what it is doing) sits where the text goes. */
+  .live {
+    font-size: 15px; line-height: 24px; pointer-events: none;
+    display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    transition: opacity .22s, transform .22s;
+  }
+  .live.swap { opacity: 0; transform: translateY(3px); }
+  .live.you { color: oklch(1 0 0 / .62); }
+  .live.bot { color: oklch(1 0 0 / .92); }
+  .live.detail { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .live.error { color: oklch(0.72 0.16 25 / .85); font-size: 13px; }
+  .live .caret { display: inline-block; width: 2px; height: 15px; margin-left: 2px; vertical-align: -2px; background: var(--accent); animation: blink 1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0 } }
+  .spin { width: 12px; height: 12px; border-radius: 99px; border: 1.5px solid currentColor; border-right-color: transparent; animation: spin .75s linear infinite; flex: none; }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  .has-live textarea::placeholder { color: transparent; }
+  .send {
+    flex: none; width: 32px; height: 32px; border-radius: 99px; border: 0; display: grid; place-items: center;
+    background: var(--fg); color: oklch(0.12 0 0); cursor: pointer; transition: opacity .2s, transform .2s;
+  }
+  .send:active { transform: scale(.96); }
+  .send:disabled { opacity: .4; cursor: default; }
+  .send svg { width: 16px; height: 16px; }
+
+  /* ---------------- controls ---------------- */
+  footer { padding: 14px 28px 20px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  footer button {
+    height: 32px; padding: 0 14px; border-radius: 999px; font: inherit; font-size: 12px; font-weight: 500;
+    color: var(--fg); background: oklch(1 0 0 / .06); border: 1px solid oklch(1 0 0 / .08); cursor: pointer;
+  }
+  footer button[aria-pressed=true] { background: var(--fg); color: oklch(0.12 0 0); }
+  footer .note { font-size: 12px; color: var(--muted); margin-left: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Parachute · minimal HUD</h1>
+  <p>An abstract blob at the top of the screen with the prompt underneath, styled like the command panel's prompt. The prompt shows one line at a time: what you are saying, what Parachute is doing, or its reply. Drag the HUD anywhere; it starts at the top centre. Click the blob to open the full panel. The prompt also takes typed tasks.</p>
+</header>
+
+<div class="screen" id="screen">
+  <div class="appwin"><div class="bar"></div><div class="line"></div><div class="line"></div><div class="line"></div><div class="line"></div><div class="line"></div></div>
+  <div class="taskbar"></div>
+
+  <div class="hud" id="hud">
+    <div class="blob" id="blob" title="Open Parachute">
+      <svg viewBox="-50 -50 100 100" aria-hidden>
+        <defs>
+          <filter id="soft" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="7" /></filter>
+          <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="9" /></filter>
+          <radialGradient id="body" cx="38%" cy="30%" r="80%">
+            <stop offset="0" stop-color="oklch(0.3 0 0)" />
+            <stop offset=".55" stop-color="oklch(0.1 0 0)" />
+            <stop offset="1" stop-color="oklch(0 0 0)" />
+          </radialGradient>
+          <clipPath id="clip"><path id="clipPath" /></clipPath>
+        </defs>
+        <path id="halo" filter="url(#glow)" />
+        <path id="shape" fill="url(#body)" />
+        <g clip-path="url(#clip)">
+          <circle id="l1" r="16" filter="url(#soft)" />
+          <circle id="l2" r="12" filter="url(#soft)" />
+          <circle id="l3" r="9" filter="url(#soft)" fill="white" />
+        </g>
+        <path id="rim" fill="none" stroke-width="1" />
+        <ellipse cx="-10" cy="-17" rx="11" ry="5" fill="white" opacity=".10" transform="rotate(-25 -10 -17)" />
+      </svg>
+    </div>
+
+    <div class="card glass" id="card">
+      <div class="prompt" id="prompt">
+        <div class="field">
+          <textarea id="input" rows="1" placeholder="Ask Parachute…" aria-label="Task"></textarea>
+          <div class="live" id="live" aria-live="polite"></div>
+        </div>
+        <button class="send" id="send" disabled aria-label="Run">
+          <svg id="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 7-7 7 7"/><path d="M12 19V5"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer>
+  <button data-demo aria-pressed="true">Auto demo</button>
+  <button data-s="idle">Idle</button>
+  <button data-s="listening">Listening</button>
+  <button data-s="thinking">Thinking</button>
+  <button data-s="acting">Acting</button>
+  <button data-s="speaking">Speaking</button>
+  <button data-s="error">Error</button>
+  <button id="reset">Reset position</button>
+  <span class="note" id="label"></span>
+</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const hud = $("hud"), blobEl = $("blob"), card = $("card"), live = $("live"), input = $("input"), send = $("send"), icon = $("icon");
+const shape = $("shape"), rim = $("rim"), halo = $("halo"), clip = $("clipPath"), l1 = $("l1"), l2 = $("l2"), l3 = $("l3");
+const C = {
+  white: [0.98, 0, 0], accent: [0.82, 0.14, 200], violet: [0.72, 0.13, 275], danger: [0.72, 0.16, 25],
+};
+const ok = ([l, c, h], a = 1) => `oklch(${l} ${c} ${h} / ${a})`;
+const mix = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+
+/* ---------- Blob ----------
+ * A smooth closed curve through N points whose radii are sums of slow sines; "energy" (voice level)
+ * swells and roughens it. Lights drift inside, clipped to the shape: still when idle, orbiting when
+ * thinking, racing when acting. */
+const N = 9;
+let state = "idle", energy = 0, angle = 0, tint = C.white.slice(), tintB = C.white.slice(), activeK = 0;
+function blobD(t, r, amp, wob) {
+  const pts = [];
+  for (let i = 0; i < N; i++) {
+    const a = (i / N) * Math.PI * 2;
+    const n = Math.sin(t * 0.9 + i * 1.7) * 0.55 + Math.sin(t * 1.6 * wob - i * 2.3) * 0.45;
+    const rr = r + n * amp;
+    pts.push([Math.cos(a) * rr, Math.sin(a) * rr]);
+  }
+  let d = `M${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+  for (let i = 0; i < N; i++) {
+    const p0 = pts[(i - 1 + N) % N], p1 = pts[i], p2 = pts[(i + 1) % N], p3 = pts[(i + 2) % N];
+    const c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+    const c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+    d += `C${c1[0].toFixed(2)} ${c1[1].toFixed(2)} ${c2[0].toFixed(2)} ${c2[1].toFixed(2)} ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+  }
+  return d + "Z";
+}
+let last = performance.now(), T = 0;
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  const t = now / 1000;
+  // Fake signal: mic level while listening, voice envelope while speaking.
+  let target = 0.05;
+  if (state === "listening") target = 0.35 + 0.5 * Math.abs(Math.sin(t * 3.1) * Math.sin(t * 1.7 + 1)) + Math.random() * 0.12;
+  else if (state === "speaking") target = 0.3 + 0.55 * Math.abs(Math.sin(t * 6.3)) * (0.6 + 0.4 * Math.sin(t * 1.3));
+  else if (state === "thinking") target = 0.18;
+  else if (state === "acting") target = 0.25;
+  else if (state === "error") target = 0.12;
+  energy += (target - energy) * Math.min(1, dt * 10);
+  const tempo = { idle: 0.5, listening: 1.3, thinking: 1, acting: 2, speaking: 1.5, error: 0.6 }[state];
+  T += dt * tempo;
+  const spin = { idle: 0.15, listening: 0.5, thinking: 2.2, acting: 4.5, speaking: 0.8, error: 0.2 }[state];
+  angle += dt * spin;
+
+  const want = { idle: C.white, listening: C.accent, thinking: C.white, acting: C.accent, speaking: C.accent, error: C.danger }[state];
+  const wantB = { idle: C.white, listening: C.violet, thinking: C.violet, acting: C.white, speaking: C.violet, error: C.danger }[state];
+  tint = mix(tint, want, Math.min(1, dt * 4)); tintB = mix(tintB, wantB, Math.min(1, dt * 4));
+  activeK += ((state === "idle" ? 0 : 1) - activeK) * Math.min(1, dt * 4);
+
+  const r = 32 + energy * 5 + Math.sin(t * 1.2) * 0.6;
+  const d = blobD(T, r, 1.4 + energy * 5.5, 1 + energy);
+  shape.setAttribute("d", d); rim.setAttribute("d", d); clip.setAttribute("d", d);
+  halo.setAttribute("d", blobD(T + 0.4, r - 2, 3 + energy * 6, 1));
+  halo.setAttribute("fill", ok(tint, 0.12 + 0.45 * activeK * (0.4 + energy)));
+  rim.setAttribute("stroke", ok(tint, 0.18 + 0.5 * activeK));
+
+  const orbit = (k, rad, ph) => [Math.cos(angle * k + ph) * rad, Math.sin(angle * k * 1.13 + ph) * rad];
+  const [x1, y1] = orbit(1, 10 + energy * 6, 0), [x2, y2] = orbit(-1.4, 12, 2.1), [x3, y3] = orbit(0.8, 7, 4.2);
+  l1.setAttribute("cx", x1); l1.setAttribute("cy", y1); l1.setAttribute("r", 14 + energy * 8);
+  l2.setAttribute("cx", x2); l2.setAttribute("cy", y2); l2.setAttribute("r", 11 + energy * 6);
+  l3.setAttribute("cx", x3); l3.setAttribute("cy", y3);
+  l1.setAttribute("fill", ok(tint, 0.35 + 0.55 * activeK));
+  l2.setAttribute("fill", ok(tintB, 0.25 + 0.5 * activeK));
+  l3.setAttribute("opacity", 0.08 + 0.3 * activeK * energy);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+/* ---------- Prompt: one line at a time ---------- */
+const ARROW = '<path d="m5 12 7-7 7 7"/><path d="M12 19V5"/>';
+const STOP = '<rect x="7" y="7" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/>';
+let kind = null, running = false;
+function show(k, text, { caret = false } = {}) {
+  const apply = () => {
+    live.className = "live" + (k ? " " + k : "");
+    live.innerHTML = "";
+    if (k === "detail") { const s = document.createElement("span"); s.className = "spin"; live.append(s); const x = document.createElement("span"); x.textContent = text; live.append(x); }
+    else live.append(text || "");
+    if (caret) { const c = document.createElement("span"); c.className = "caret"; live.append(c); }
+    $("prompt").classList.toggle("has-live", !!text && !input.value);
+  };
+  if (kind && k !== kind && text) { live.classList.add("swap"); setTimeout(() => { apply(); requestAnimationFrame(() => live.classList.remove("swap")); }, 160); }
+  else apply();
+  kind = text ? k : null;
+}
+function setRunning(v) {
+  running = v; icon.innerHTML = v ? STOP : ARROW; send.setAttribute("aria-label", v ? "Stop" : "Run");
+  send.disabled = !v && !input.value.trim();
+}
+input.addEventListener("input", () => {
+  input.style.height = "0px"; input.style.height = Math.min(input.scrollHeight, 72) + "px";
+  $("prompt").classList.toggle("has-live", !!kind && !input.value);
+  live.style.visibility = input.value ? "hidden" : "visible";
+  send.disabled = !running && !input.value.trim();
+});
+input.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send.click(); } });
+send.onclick = () => {
+  if (running) { demo = false; run++; setState("idle"); setRunning(false); show(null, ""); return; }
+  const text = input.value.trim(); if (!text) return;
+  input.value = ""; input.dispatchEvent(new Event("input"));
+  demo = false; play(text);
+};
+
+function setState(s) {
+  state = s; $("label").textContent = "State: " + s;
+  if (s === "error") { blobEl.classList.remove("shake"); void blobEl.offsetWidth; blobEl.classList.add("shake"); }
+  document.querySelectorAll("footer [data-s]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.s === s && !demo)));
+}
+
+/* ---------- Scripted demo ---------- */
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+let demo = true, run = 0;
+async function typeOut(k, text, perWord, caret, id) {
+  const words = text.split(" ");
+  for (let i = 1; i <= words.length; i++) {
+    if (id !== run) return false;
+    show(k, words.slice(0, i).join(" "), { caret: caret && i < words.length });
+    await sleep(perWord);
+  }
+  return true;
+}
+async function play(typed) {
+  const id = ++run;
+  do {
+    if (!typed) {
+      setState("idle"); setRunning(false); show(null, ""); await sleep(1800); if (id !== run) return;
+      setState("listening");
+      if (!await typeOut("you", "Open Spotify and play something calm for focus", 260, true, id)) return;
+      await sleep(500); if (id !== run) return;
+    }
+    setRunning(true);
+    setState("thinking"); show("detail", "Looking at the screen…"); await sleep(1600); if (id !== run) return;
+    setState("acting"); show("detail", "Opening Spotify"); await sleep(1400); if (id !== run) return;
+    show("detail", "Searching “deep focus”"); await sleep(1400); if (id !== run) return;
+    setState("speaking"); setRunning(false);
+    if (!await typeOut("bot", typed ? "Done. I worked on: " + typed : "Playing Deep Focus on Spotify. Want me to lower the volume a bit?", 170, false, id)) return;
+    await sleep(2400); if (id !== run) return;
+    setState("idle"); await sleep(2500); if (id !== run) return;
+    show(null, ""); await sleep(1200);
+    typed = null;
+  } while (demo && id === run);
+}
+const samples = {
+  idle: [null, ""],
+  listening: ["you", "Open Spotify and play something calm"],
+  thinking: ["detail", "Looking at the screen…"],
+  acting: ["detail", "Clicking “Play” in Spotify"],
+  speaking: ["bot", "Playing Deep Focus on Spotify. Want me to lower the volume a bit?"],
+  error: ["error", "I couldn't find Spotify on this screen."],
+};
+document.querySelectorAll("footer [data-s]").forEach(b => b.onclick = () => {
+  demo = false; run++;
+  document.querySelector("[data-demo]").setAttribute("aria-pressed", "false");
+  setState(b.dataset.s); setRunning(b.dataset.s === "thinking" || b.dataset.s === "acting"); show(...samples[b.dataset.s]);
+});
+document.querySelector("[data-demo]").onclick = (e) => { demo = true; e.target.setAttribute("aria-pressed", "true"); play(); };
+
+/* ---------- Drag (blob or card edge), click blob = open panel ---------- */
+let drag = null;
+hud.addEventListener("pointerdown", (e) => {
+  if (e.target.closest("textarea, button")) return;
+  drag = { x: e.clientX, y: e.clientY, left: hud.offsetLeft, top: hud.offsetTop, moved: false };
+  hud.setPointerCapture(e.pointerId); hud.classList.add("dragging");
+});
+hud.addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) drag.moved = true;
+  const sr = $("screen").getBoundingClientRect();
+  hud.style.left = Math.max(220, Math.min(sr.width - 220, drag.left + dx)) + "px";
+  hud.style.top = Math.max(0, Math.min(sr.height - 220, drag.top + dy)) + "px";
+});
+hud.addEventListener("pointerup", (e) => {
+  if (drag && !drag.moved && e.target.closest(".blob")) { $("label").textContent = "Click on blob → opens the full command panel"; }
+  drag = null; hud.classList.remove("dragging");
+});
+$("reset").onclick = () => { hud.style.left = ""; hud.style.top = ""; };
+
+play();
+</script>
+</body>
+</html>
