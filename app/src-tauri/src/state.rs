@@ -91,6 +91,10 @@ impl Core {
             notice: Mutex::new(notice),
         });
         core.install_voice_sink();
+        let weak = Arc::downgrade(&core);
+        parachute_win::on_double_escape(Arc::new(move || {
+            if let Some(core) = weak.upgrade() { core.escape_stop(); }
+        }));
         Ok(core)
     }
 
@@ -256,6 +260,19 @@ impl Core {
             self.platform.voice.stop_listening();
         }
         self.platform.overlay.clear(None);
+    }
+
+    /// Esc pressed twice within a second: stop the agent and end any voice session. When
+    /// nothing is running, only silence speech, so Esc in other apps keeps its meaning.
+    pub fn escape_stop(&self) {
+        // Background wake-phrase listening is a setting, not a session; it keeps running.
+        let session = self.platform.voice.is_listening() && !self.settings.read().always_listening;
+        if self.agent.is_running() || self.live.lock().is_some() || session {
+            self.stop();
+            let _ = self.app.emit("awake", false);
+        } else {
+            self.platform.voice.stop_speaking();
+        }
     }
 
     fn install_voice_sink(self: &Arc<Self>) {

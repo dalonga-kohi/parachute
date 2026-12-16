@@ -4,6 +4,8 @@
 #[cfg(windows)]
 mod capture;
 #[cfg(windows)]
+mod guard;
+#[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod overlay;
@@ -34,6 +36,7 @@ pub fn init_process() {
 #[cfg(windows)]
 pub fn platform(settings: &Settings) -> Result<Platform> {
     use std::sync::Arc;
+    guard::start();
     let uia = Arc::new(uia::UiaWorker::start()?);
     let input = Arc::new(input::WinInput::new(uia.clone(), settings.cursor_mode));
     Ok(Platform {
@@ -49,6 +52,23 @@ pub fn platform(settings: &Settings) -> Result<Platform> {
 #[cfg(not(windows))]
 pub fn platform(_settings: &Settings) -> Result<Platform> {
     Ok(parachute_core::platform::null::platform())
+}
+
+/// Run `f` when the user presses Esc twice within a second (anywhere on the desktop).
+pub fn on_double_escape(f: std::sync::Arc<dyn Fn() + Send + Sync>) {
+    #[cfg(windows)]
+    guard::on_double_escape(f);
+    #[cfg(not(windows))]
+    let _ = f;
+}
+
+/// Parachute's own top-level windows (raw HWND values). Mouse input over them is not the
+/// user taking over from the agent.
+pub fn set_own_windows(hwnds: Vec<isize>) {
+    #[cfg(windows)]
+    guard::set_own_windows(hwnds);
+    #[cfg(not(windows))]
+    let _ = hwnds;
 }
 
 /// Fail closed even when desktop initialization fell back to the null platform.

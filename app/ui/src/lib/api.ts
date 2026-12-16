@@ -30,6 +30,8 @@ export interface Settings {
   hotkey_stop: string;
   use_api_key: boolean;
   prefer_websocket: boolean;
+  review_sensitive: boolean;
+  user_takeover: boolean;
 }
 
 export interface Account {

@@ -69,7 +69,8 @@ pub fn tool_schema() -> Value {
                     "type": "object",
                     "properties": {
                         "steps": {"type": "array", "items": step, "minItems": 1},
-                        "observe": {"type": "boolean"}
+                        "observe": {"type": "boolean"},
+                        "review": {"type": "string", "enum": ["send", "delete"], "description": "set when this batch sends a message, email or post, or permanently deletes something"}
                     },
                     "required": ["steps"],
                     "additionalProperties": false
@@ -360,6 +361,23 @@ pub fn plan_step(
     Ok(p)
 }
 
+/// What an `act` batch needs the user to review before it runs, if anything: the model's
+/// `review` flag, or a permanent-delete chord (shift+delete) in the steps.
+pub fn review_kind(args: &Value) -> Option<&'static str> {
+    match args.get("review").and_then(Value::as_str) {
+        Some("send") => return Some("send"),
+        Some("delete") => return Some("delete"),
+        _ => {}
+    }
+    let steps = args.get("steps").and_then(Value::as_array)?;
+    let permanent_delete = steps.iter().any(|s| {
+        let keys: Vec<String> = s.get("keys").and_then(Value::as_array).into_iter().flatten()
+            .filter_map(Value::as_str).map(str::to_ascii_lowercase).collect();
+        keys.iter().any(|k| k == "shift") && keys.iter().any(|k| k == "delete" || k == "del")
+    });
+    permanent_delete.then_some("delete")
+}
+
 /// Parse `act` arguments. Errors name the failing step index (1-based).
 pub fn plan_act(
     args: &Value,
@@ -520,6 +538,9 @@ mod tests {
         ], "observe": false});
         let (steps, observe) = plan_act(&args, &map(), &el, None).unwrap();
         assert!(!observe);
+        assert_eq!(review_kind(&args), None);
+        assert_eq!(review_kind(&json!({"review": "send", "steps": []})), Some("send"));
+        assert_eq!(review_kind(&json!({"steps": [{"do": "key", "keys": ["Shift", "Delete"]}]})), Some("delete"));
         assert_eq!(steps[0].action, Some(Action::Click { at: Some(Point::new(21, 41)), button: MouseButton::Left, count: 1 }));
         // `type` inherits the cursor of the previous step.
         assert_eq!(steps[1].cursor.map(|c| c.0), Some(Point::new(21, 41)));

@@ -34,7 +34,13 @@ Typed tasks and locally recognized speech use the Responses API through ChatGPT 
 - **Its own cursor.** The agent has a separate on-screen cursor. Your mouse is only borrowed for the instant of a real click, then put back.
 - **Local speech recognition** (Windows speech) for voice commands. Replies can be spoken aloud.
 
-There's no confirmation step: the agent runs fully autonomously. **Ctrl+Alt+Q** stops it immediately.
+The agent works on its own, with three ways for you to stay in charge:
+
+- **Review before sending or deleting.** When a step would send a message, email or post, or permanently delete something, Parachute waits 3 seconds and shows a countdown. Press **Esc** to cancel that step.
+- **You come first.** Moving the mouse, clicking or typing outside Parachute pauses the agent. It resumes about a second after you stop and checks the screen again before acting.
+- **Esc twice** within a second, or **Ctrl+Alt+Q**, stops the task and ends a voice session.
+
+Both behaviours can be switched off in Settings → Control.
 
 ## Install
 
@@ -53,6 +59,8 @@ Click the parachute icon, then **Continue with ChatGPT**, and approve in your br
 | Ctrl+Alt+Space | Open or close the command panel |
 | Ctrl+Alt+V (hold) | Push to talk |
 | Ctrl+Alt+Q | Stop everything |
+| Esc twice (within 1 s) | Stop the task and end the voice session |
+| Esc (during a send or delete countdown) | Cancel that step |
 | Esc | Close the panel |
 
 Drag the rail (or any empty part of the panel) to move Parachute anywhere on screen. It remembers the spot, and the panel opens toward whichever side has more room.

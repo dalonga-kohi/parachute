@@ -172,6 +172,31 @@ impl WinInput {
 
 impl InputDriver for WinInput {
     fn execute(&self, action: &Action) -> Result<ActionReport> {
+        crate::guard::agent_input(true);
+        let report = self.execute_inner(action);
+        crate::guard::agent_input(false);
+        report
+    }
+
+    fn set_cursor_mode(&self, mode: CursorMode) {
+        *self.mode.lock() = mode;
+    }
+
+    fn user_cursor(&self) -> Point {
+        real_cursor()
+    }
+
+    fn last_user_input(&self) -> Option<Instant> {
+        crate::guard::last_user_input()
+    }
+
+    fn escape_presses(&self) -> u64 {
+        crate::guard::escape_presses()
+    }
+}
+
+impl WinInput {
+    fn execute_inner(&self, action: &Action) -> Result<ActionReport> {
         let started = Instant::now();
         let result: Result<String> = match action {
             Action::MoveMouse { to } => {
@@ -209,13 +234,6 @@ impl InputDriver for WinInput {
         })
     }
 
-    fn set_cursor_mode(&self, mode: CursorMode) {
-        *self.mode.lock() = mode;
-    }
-
-    fn user_cursor(&self) -> Point {
-        real_cursor()
-    }
 }
 
 // ---------------------------------------------------------------------------------------

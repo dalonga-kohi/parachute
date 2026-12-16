@@ -127,6 +127,10 @@ pub fn setup(app: &App) -> anyhow::Result<()> {
     app.manage(Placement::load());
     let win = main_window(handle).ok_or_else(|| anyhow::anyhow!("main window missing"))?;
     exclude_from_capture(&win);
+    #[cfg(windows)]
+    if let Ok(hwnd) = win.hwnd() {
+        parachute_win::set_own_windows(vec![hwnd.0 as isize]);
+    }
     apply_layout(handle, "rail")?;
     win.show()?;
     Ok(())

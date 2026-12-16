@@ -44,6 +44,12 @@ const MAX_HISTORY_ITEMS: usize = 300;
 const STREAM_IDLE: Duration = Duration::from_secs(90);
 /// How long to wait for the automatic continuation after a steer.
 const CONTINUATION_WAIT: Duration = Duration::from_secs(10);
+/// Sending a message or permanently deleting waits this long for Esc.
+const REVIEW_PAUSE: Duration = Duration::from_secs(3);
+/// Physical input this recent means the user is using the PC: the agent yields.
+const TAKEOVER_RECENT: Duration = Duration::from_millis(600);
+/// The agent resumes after the user's mouse and keyboard have been still this long.
+const TAKEOVER_IDLE: Duration = Duration::from_millis(1200);
 
 /// A UI snapshot in flight, tagged with the screen sequence number it started at.
 type Snapshot = (u64, tokio::task::JoinHandle<Result<UiSnapshot>>);
@@ -914,11 +920,23 @@ impl Run<'_> {
             Ok(p) => p,
             Err(e) => return Ok(ToolResult { output: format!("error: {e} (nothing executed)"), observe: false, done: None }),
         };
+        if self.settings.review_sensitive {
+            if let Some(kind) = tools::review_kind(args) {
+                if let Some(cancelled) = self.review(kind).await? {
+                    return Ok(cancelled);
+                }
+            }
+        }
         let total = steps.len();
         let overlay = self.platform().overlay.clone();
         for (i, step) in steps.into_iter().enumerate() {
             if self.cancelled() {
                 return Err(Cancelled.into());
+            }
+            if step.action.is_some() && self.settings.user_takeover && self.user_active() {
+                self.yield_to_user().await?;
+                let output = format!("The user took control with their mouse or keyboard; {} step(s) not run.", total - i);
+                return Ok(ToolResult { output, observe: true, done: None });
             }
             self.emit(AgentEvent::ActionStarted { summary: step.summary.clone() });
             overlay.caption(Some(step.caption));
@@ -965,6 +983,61 @@ impl Run<'_> {
             }
         }
         Ok(ToolResult { output: format!("ok ({total} step{})", if total == 1 { "" } else { "s" }), observe, done: None })
+    }
+
+    /// Give the user a few seconds to press Esc before a send or permanent delete.
+    /// Returns the tool result to report when they cancel.
+    async fn review(&mut self, kind: &'static str) -> Result<Option<ToolResult>> {
+        let input = self.platform().input.clone();
+        let overlay = self.platform().overlay.clone();
+        let escapes = input.escape_presses();
+        let verb = if kind == "send" { "Sending" } else { "Deleting" };
+        let started = Instant::now();
+        let mut shown = 0;
+        let mut cancel = self.cancel.clone();
+        loop {
+            let left = REVIEW_PAUSE.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            if input.escape_presses() != escapes {
+                overlay.caption(None);
+                self.emit(AgentEvent::Status { text: format!("{verb} cancelled") });
+                let output = format!("The user pressed Esc to cancel this {kind}. Nothing was run. Do not retry unless they ask.");
+                return Ok(Some(ToolResult { output, observe: false, done: None }));
+            }
+            let secs = left.as_millis().div_ceil(1000) as u64;
+            if secs != shown {
+                shown = secs;
+                let text = format!("{verb} in {secs} s · Esc to cancel");
+                overlay.caption(Some(&text));
+                self.emit(AgentEvent::Status { text });
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                _ = cancel.changed() => if self.cancelled() { return Err(Cancelled.into()) },
+            }
+        }
+    }
+
+    fn user_active(&self) -> bool {
+        self.platform().input.last_user_input().is_some_and(|t| t.elapsed() < TAKEOVER_RECENT)
+    }
+
+    /// Wait until the user's mouse and keyboard have been still for a moment.
+    async fn yield_to_user(&mut self) -> Result<()> {
+        let overlay = self.platform().overlay.clone();
+        overlay.caption(Some("You're in control"));
+        self.emit(AgentEvent::Status { text: "Paused while you use the PC".into() });
+        let mut cancel = self.cancel.clone();
+        while self.platform().input.last_user_input().is_some_and(|t| t.elapsed() < TAKEOVER_IDLE) {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                _ = cancel.changed() => if self.cancelled() { return Err(Cancelled.into()) },
+            }
+        }
+        overlay.caption(Some("Watching"));
+        Ok(())
     }
 
     fn tool_draw(&mut self, args: &Value) -> ToolResult {
@@ -1168,6 +1241,104 @@ mod tests {
         let obs = run.observe_after(None, quiet_seq).await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
         (obs, t.elapsed())
+    }
+
+    /// Input double with scripted physical input (last input time, Esc count).
+    #[derive(Default)]
+    struct PresenceInput {
+        log: Mutex<Vec<crate::types::Action>>,
+        last: Mutex<Option<Instant>>,
+        escapes: AtomicU64,
+    }
+    impl crate::platform::InputDriver for PresenceInput {
+        fn execute(&self, action: &crate::types::Action) -> Result<crate::types::ActionReport> {
+            self.log.lock().push(action.clone());
+            Ok(crate::types::ActionReport { ok: true, note: String::new(), elapsed_ms: 0 })
+        }
+        fn set_cursor_mode(&self, _: crate::types::CursorMode) {}
+        fn user_cursor(&self) -> Point {
+            Point::new(0, 0)
+        }
+        fn last_user_input(&self) -> Option<Instant> {
+            *self.last.lock()
+        }
+        fn escape_presses(&self) -> u64 {
+            self.escapes.load(Ordering::SeqCst)
+        }
+    }
+
+    /// Run one `act` call against a still screen and the given input double.
+    async fn act_with(
+        input: Arc<PresenceInput>, args: Value, before: impl FnOnce(&Arc<PresenceInput>),
+    ) -> (ToolResult, Duration) {
+        let mut platform = null::platform();
+        platform.input = input.clone();
+        let dir = std::env::temp_dir().join(format!("parachute-agent-{}", uuid::Uuid::new_v4()));
+        let auth = AuthManager::new(dir.clone(), platform.secrets.clone()).unwrap();
+        let settings = Settings { settle_quiet_ms: 0, include_ui_tree: false, ..Default::default() };
+        let agent = Agent::new(platform, ModelClient::new(auth, false), settings.clone());
+        let (events, _rx) = mpsc::unbounded_channel();
+        let mut steer_rx = agent.steer_rx.lock().await;
+        let mut run = Run {
+            agent: agent.clone(),
+            events,
+            steer_rx: &mut steer_rx,
+            cancel: agent.cancel_tx.subscribe(),
+            settings,
+            obs: None,
+            cursor: None,
+            pending_steers: Vec::new(),
+            deferred: Vec::new(),
+            input_tokens: 0,
+            output_tokens: 0,
+            step: 0,
+        };
+        run.obs = Some(run.observe(None).await.unwrap());
+        before(&input);
+        let t = Instant::now();
+        let result = run.tool_act(&args).await.unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        (result, t.elapsed())
+    }
+
+    fn send_batch() -> Value {
+        serde_json::json!({"review": "send", "steps": [{"do": "key", "keys": ["enter"]}]})
+    }
+
+    #[tokio::test]
+    async fn esc_during_review_cancels_the_send() {
+        let input = Arc::new(PresenceInput::default());
+        let (result, took) = act_with(input.clone(), send_batch(), |input| {
+            let presser = input.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(200));
+                presser.escapes.fetch_add(1, Ordering::SeqCst);
+            });
+        })
+        .await;
+        assert!(result.output.contains("cancel"), "{}", result.output);
+        assert!(input.log.lock().is_empty());
+        assert!(took < REVIEW_PAUSE);
+    }
+
+    #[tokio::test]
+    async fn send_runs_after_the_review_pause() {
+        let input = Arc::new(PresenceInput::default());
+        let (result, took) = act_with(input.clone(), send_batch(), |_| {}).await;
+        assert!(result.output.starts_with("ok"), "{}", result.output);
+        assert_eq!(input.log.lock().len(), 1);
+        assert!(took >= REVIEW_PAUSE);
+    }
+
+    #[tokio::test]
+    async fn physical_input_takes_over_and_skips_the_batch() {
+        let input = Arc::new(PresenceInput::default());
+        let args = serde_json::json!({"steps": [{"do": "key", "keys": ["a"]}, {"do": "key", "keys": ["b"]}]});
+        let (result, took) = act_with(input.clone(), args, |input| *input.last.lock() = Some(Instant::now())).await;
+        assert!(result.output.contains("took control"), "{}", result.output);
+        assert!(result.observe);
+        assert!(input.log.lock().is_empty());
+        assert!(took >= TAKEOVER_IDLE - Duration::from_millis(50));
     }
 
     #[tokio::test]

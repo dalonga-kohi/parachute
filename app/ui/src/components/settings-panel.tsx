@@ -134,6 +134,13 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
         </Section>
 
         <Section title="Control">
+          <Row label="Review before sending or deleting">
+            <Switch checked={s.review_sensitive} onCheckedChange={(v) => set("review_sensitive", v)} />
+          </Row>
+          <Row label="Pause when I use the mouse or keyboard">
+            <Switch checked={s.user_takeover} onCheckedChange={(v) => set("user_takeover", v)} />
+          </Row>
+          <p className="text-xs leading-5 text-muted-foreground">Sending a message or permanently deleting waits 3 seconds; press Esc to cancel. Press Esc twice to stop everything.</p>
           <Row label="Move my cursor">
             <Switch
               checked={s.cursor_mode === "follow"}

@@ -52,6 +52,11 @@ pub struct Settings {
     pub use_api_key: bool,
     /// Use the Responses WebSocket transport (falls back to HTTP automatically).
     pub prefer_websocket: bool,
+    /// Pause a few seconds before sending messages or permanently deleting, so the user can
+    /// press Esc to cancel.
+    pub review_sensitive: bool,
+    /// Yield to the user: physical mouse or keyboard input pauses the agent's actions.
+    pub user_takeover: bool,
 }
 
 impl Default for Settings {
@@ -84,6 +89,8 @@ impl Default for Settings {
             hotkey_stop: "Ctrl+Alt+Q".into(),
             use_api_key: false,
             prefer_websocket: true,
+            review_sensitive: true,
+            user_takeover: true,
         }
     }
 }

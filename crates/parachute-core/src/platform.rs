@@ -63,6 +63,15 @@ pub trait InputDriver: Send + Sync {
     fn set_cursor_mode(&self, mode: CursorMode);
     /// The user's real cursor position.
     fn user_cursor(&self) -> Point;
+    /// When the user last moved the mouse, clicked or typed outside Parachute's own windows.
+    /// Input that Parachute injects itself is never counted. None = unknown or never.
+    fn last_user_input(&self) -> Option<Instant> {
+        None
+    }
+    /// Running count of physical Esc presses (to cancel a review pause).
+    fn escape_presses(&self) -> u64 {
+        0
+    }
 }
 
 /// UI Automation tree access (foreground window).
