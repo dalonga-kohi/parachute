@@ -4,9 +4,17 @@ A realtime computer-use agent for Windows. You sign in with your ChatGPT account
 
 For personal use.
 
-## How it works, and what it can't match
+## Live voice (experimental)
 
-OpenAI's Skydive streams live video and audio of your desktop to the model through infrastructure that outside apps can't use. Parachute instead uses the official *Sign in with ChatGPT* route for open-source apps, which accepts **text and images only** (no audio, no video, no hosted computer-use tool). Parachute gets close to Skydive's speed with these choices:
+In Settings, save an OpenAI API key with access to `gpt-realtime-2.1`, enable **Use API key instead** and turn off **Always listening**. Open the command panel, select **Start live voice**, allow microphone access and wait for **Live · listening**. Speak a short task. Speak again to interrupt or redirect it. **Stop live voice**, closing the panel or **Ctrl+Alt+Q** ends the session. Each session covers one task and lasts at most ten minutes.
+
+Live voice sends microphone audio, screenshots of the selected monitor and the enabled UI Automation context to OpenAI. API charges apply, including audio and image usage. Keep sensitive windows off the shared monitor. The local microphone button and push-to-talk shortcut use Windows recognition outside Live mode.
+
+One [Realtime WebSocket](https://developers.openai.com/api/docs/guides/realtime-conversations/) carries 50 ms audio packets, changed-screen previews at most once per second and tool calls. The agent sends a detailed control snapshot before the first decision and after actions requesting observation. Previews are individual JPEGs. A response already underway may only see them on the next turn. New speech interrupts pending work when detected. Input already sent to Windows cannot be undone. Live uses local speech synthesis for replies, and its conversation ends with the task.
+
+## Standard mode
+
+Typed tasks and locally recognized speech use the Responses API through ChatGPT sign-in or an API key. This mode sends text and images. Its performance depends on model choice, network latency and how quickly the target app responds.
 
 - **Continuous local capture.** Parachute watches screen changes while the UI settles and copies the final frame from the GPU. When the same frame is still current, it reuses the encoded screenshot and refreshes the list of controls. A watch that has already seen a full quiet period can skip a second wait.
 - **UI Automation.** Parachute can interact with controls by ID and scroll partially visible items into view when the app supports it. Keyboard shortcuts and pointer input are available for custom interfaces.

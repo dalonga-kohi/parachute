@@ -107,6 +107,10 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
         </Section>
 
         <Section title="Voice">
+          <p className="py-2 text-xs leading-5 text-muted-foreground">
+            Live voice shares the mic and screen with OpenAI. To show it in the command panel,
+            use API key mode and turn off local listening. API charges apply.
+          </p>
           <Row label="Speak replies">
             <Switch checked={s.voice_replies} onCheckedChange={(v) => set("voice_replies", v)} />
           </Row>

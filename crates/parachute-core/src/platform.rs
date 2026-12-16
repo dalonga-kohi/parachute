@@ -25,6 +25,12 @@ pub trait ScreenSource: Send + Sync {
         Ok(self.latest()?.seq)
     }
 
+    /// Sequence that has already stayed unchanged for the given duration, if known.
+    /// Used only before the first action. After input a new quiet window is required.
+    fn stable_seq(&self, _quiet: Duration) -> Option<u64> {
+        None
+    }
+
     /// Like [`wait_change`](Self::wait_change) but returns only the new sequence number, so
     /// implementations with lazy readback can skip copying pixels nobody will look at.
     fn wait_seq(&self, since_seq: u64, timeout: Duration) -> Result<Option<u64>> {

@@ -57,6 +57,7 @@ export interface AppState {
 export type Dock = "left" | "right";
 
 export type AgentEvent =
+  | { type: "live_ready" }
   | { type: "run_started"; task: string }
   | { type: "status"; text: string }
   | { type: "assistant_delta"; text: string }
@@ -85,6 +86,8 @@ export const api = {
   signOut: () => invoke<AppState>("sign_out"),
   listModels: () => invoke<ModelInfo[]>("list_models"),
   setModel: (model: string) => invoke<void>("set_model", { model }),
+  liveTask: (id: string) => invoke<void>("live_task", { id }),
+  liveAudio: (id: string, pcm: number[]) => invoke<void>("live_audio", { id, pcm }),
   runTask: (text: string) => invoke<void>("run_task", { text }),
   steer: (text: string) => invoke<void>("steer", { text }),
   stop: () => invoke<void>("stop"),

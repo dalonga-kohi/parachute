@@ -60,7 +60,7 @@ pub fn on_shortcut(app: &AppHandle, shortcut: &Shortcut, event: ShortcutEvent) {
     } else if is_toggle && pressed {
         window::toggle(app, &core);
     } else if is_talk {
-        if !core.is_ready() {
+        if !core.is_ready() || core.live.lock().is_some() {
             return;
         }
         if pressed {

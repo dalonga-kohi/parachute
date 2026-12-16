@@ -96,6 +96,33 @@ pub async fn set_model(core: Core_<'_>, model: String) -> Res<()> {
 }
 
 #[tauri::command]
+pub async fn live_task(core: Core_<'_>, id: String) -> Res<()> {
+    if !core.is_ready() || !core.settings.read().use_api_key {
+        return Err("Select API key mode to use Live voice".into());
+    }
+    let (tx, rx) = tokio::sync::mpsc::channel(20);
+    {
+        let mut live = core.live.lock();
+        if live.is_some() || core.agent.is_running() || core.platform.voice.is_listening() {
+            return Err("Stop the current task and local listening first".into());
+        }
+        *live = Some((id, tx));
+    }
+    core.inner().clone().run(String::new(), Some(rx)).await;
+    core.live.lock().take();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn live_audio(core: Core_<'_>, id: String, pcm: Vec<u8>) -> Res<()> {
+    if pcm.len() != 2400 { return Err("Expected 50 ms of mono PCM".into()); }
+    let live = core.live.lock();
+    let (_, tx) = live.as_ref().filter(|(session, _)| session == &id)
+        .ok_or("Live session ended")?;
+    tx.try_send(pcm).map_err(|_| "Live audio stalled or stopped".into())
+}
+
+#[tauri::command]
 pub async fn run_task(core: Core_<'_>, text: String) -> Res<()> {
     if !core.is_ready() {
         return Err("Sign in first".into());

@@ -10,6 +10,7 @@
 
 mod context;
 mod prompt;
+mod realtime;
 mod tools;
 
 pub use prompt::INSTRUCTIONS;
@@ -129,6 +130,20 @@ impl Agent {
     /// Run one task to completion (or cancel). Conversation context carries over between tasks
     /// until `reset_conversation`. Returns Err only for setup failures; run errors are emitted as events.
     pub async fn run(self: &Arc<Self>, task: String, events: UnboundedSender<AgentEvent>) -> Result<()> {
+        self.run_inner(task, events, None).await
+    }
+
+    /// Live input belongs to one task. Closing the channel stops screen and audio transmission.
+    pub async fn run_live(
+        self: &Arc<Self>, events: UnboundedSender<AgentEvent>, audio: mpsc::Receiver<Vec<u8>>,
+    ) -> Result<()> {
+        self.run_inner("Live voice".into(), events, Some(audio)).await
+    }
+
+    async fn run_inner(
+        self: &Arc<Self>, task: String, events: UnboundedSender<AgentEvent>,
+        audio: Option<mpsc::Receiver<Vec<u8>>>,
+    ) -> Result<()> {
         if self.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             let _ = events.send(AgentEvent::Error { message: "A task is already running.".into() });
             return Ok(());
@@ -152,7 +167,7 @@ impl Agent {
             output_tokens: 0,
             step: 0,
         };
-        run.go(task).await;
+        run.go(task, audio).await;
         Ok(())
     }
 
@@ -178,6 +193,15 @@ impl Agent {
 
     pub fn reset_conversation(&self) {
         *self.conv.lock() = Conversation::default();
+    }
+
+    /// Open the transport during local speech recognition. No audio, partial
+    /// transcript, screenshot or model request is sent by this warm-up.
+    pub async fn warm_voice(&self) {
+        let prefer_ws = self.settings.read().prefer_websocket;
+        if prefer_ws && !self.is_running() {
+            let _ = self.session(true).await;
+        }
     }
 
     async fn session(&self, prefer_ws: bool) -> Result<(u64, Arc<ResponsesSession>)> {
@@ -296,10 +320,14 @@ impl Run<'_> {
         &self.agent.platform
     }
 
-    async fn go(&mut self, task: String) {
+    async fn go(&mut self, task: String, audio: Option<mpsc::Receiver<Vec<u8>>>) {
         self.emit(AgentEvent::RunStarted { task: task.clone() });
         self.platform().overlay.set_active_border(true);
-        let (summary, ok) = match self.drive(&task).await {
+        let outcome = match audio {
+            Some(audio) => self.drive_live(audio).await,
+            None => self.drive(&task).await,
+        };
+        let (summary, ok) = match outcome {
             Ok(r) => r,
             Err(e) if is_cancelled(&e) => ("Stopped.".to_string(), false),
             Err(e) => {
@@ -706,6 +734,9 @@ impl Run<'_> {
         let s = &self.settings;
         let screen = self.platform().screen.clone();
         let quiet = Duration::from_millis(s.settle_quiet_ms as u64);
+        let already_quiet = already_quiet.or_else(|| {
+            if self.obs.is_none() && self.step == 0 { screen.stable_seq(quiet) } else { None }
+        });
         let early = quiet / 3;
         let deadline = Instant::now() + Duration::from_millis(s.settle_max_ms as u64);
         let wait_seq = |since: u64, d: Duration| {
@@ -997,6 +1028,7 @@ mod tests {
         start: Instant,
         every: Duration,
         busy_for: Duration,
+        stable: Option<u64>,
         waits: AtomicUsize,
         readbacks: AtomicUsize,
     }
@@ -1007,6 +1039,7 @@ mod tests {
                 start: Instant::now(),
                 every: Duration::from_millis(every_ms),
                 busy_for: Duration::from_millis(busy_ms),
+                stable: None,
                 waits: AtomicUsize::new(0),
                 readbacks: AtomicUsize::new(0),
             })
@@ -1038,6 +1071,9 @@ mod tests {
                 self.readbacks.fetch_add(1, Ordering::SeqCst);
                 self.frame()
             }))
+        }
+        fn stable_seq(&self, _: Duration) -> Option<u64> {
+            self.stable
         }
         fn current_seq(&self) -> Result<u64> {
             Ok(self.seq_now())
@@ -1115,6 +1151,17 @@ mod tests {
         let obs = run.observe_after(None, quiet_seq).await.unwrap();
         let _ = std::fs::remove_dir_all(dir);
         (obs, t.elapsed())
+    }
+
+    #[tokio::test]
+    async fn startup_rechecks_the_stable_sequence_before_skipping_the_wait() {
+        for (stable, skip) in [(1, true), (0, false)] {
+            let mut screen = ScriptedScreen::new(10, 0);
+            Arc::get_mut(&mut screen).unwrap().stable = Some(stable);
+            let (_, elapsed) = observe_with(screen.clone(), 140, 1500).await;
+            assert_eq!(screen.waits.load(Ordering::SeqCst) == 0, skip);
+            eprintln!("startup stable={skip} elapsed={elapsed:?}");
+        }
     }
 
     #[tokio::test]

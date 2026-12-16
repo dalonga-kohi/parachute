@@ -157,6 +157,7 @@ fn monitor_for(win: &WebviewWindow, p: Option<(i32, i32)>) -> anyhow::Result<(Ar
 /// at the right edge of the work area, vertically centred); the panel opens toward the side
 /// with more room.
 pub fn apply_layout(app: &AppHandle, layout: &str) -> anyhow::Result<()> {
+    if layout != "panel" { stop_live(app); }
     let win = main_window(app).ok_or_else(|| anyhow::anyhow!("main window missing"))?;
     let placement = app.state::<Placement>();
     let anchor = placement.anchor.lock().map(|a| (a.x, a.y));
@@ -269,7 +270,14 @@ pub fn focus_main(app: &AppHandle) {
     }
 }
 
+fn stop_live(app: &AppHandle) {
+    if let Some(core) = app.try_state::<Arc<Core>>() {
+        if core.live.lock().is_some() { core.stop(); }
+    }
+}
+
 pub fn hide_main(app: &AppHandle) {
+    stop_live(app);
     if let Some(w) = main_window(app) {
         let _ = w.hide();
     }

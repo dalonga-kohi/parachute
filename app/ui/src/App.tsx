@@ -5,6 +5,7 @@ import { CommandPanel } from "@/components/command-panel";
 import { SettingsPanel } from "@/components/settings-panel";
 import type { Activity } from "@/components/status-ring";
 import { api, errText, on, type AgentEvent, type AppState, type Dock, type Layout, type Settings, type VoiceEvent } from "@/lib/api";
+import { microphone } from "@/lib/live";
 import { startWindowDrag } from "@/lib/window-drag";
 import { cn } from "@/lib/utils";
 
@@ -15,9 +16,59 @@ export default function App() {
   const [narration, setNarration] = useState("");
   const [previous, setPrevious] = useState("");
   const [detail, setDetail] = useState("");
+  const [timing, setTiming] = useState("");
   const [error, setError] = useState("");
   const [partial, setPartial] = useState("");
   const streaming = useRef(false);
+  const [live, setLive] = useState(false);
+  const active = useRef<{ controller: AbortController; start?: () => void } | null>(null);
+
+  const endLive = useCallback(() => {
+    const current = active.current;
+    if (!current) return;
+    active.current = null;
+    current.controller.abort();
+    setLive(false);
+    if (current.start) void api.stop().catch((e) => setError(errText(e)));
+  }, []);
+
+  const beginLive = async () => {
+    if (active.current) return;
+    const controller = new AbortController();
+    active.current = { controller };
+    setError("");
+    setLive(true);
+    const fail = (error: unknown) => {
+      if (controller.signal.aborted) return;
+      setError(errText(error));
+      endLive();
+    };
+    try {
+      const mic = await microphone(controller.signal, fail);
+      if (controller.signal.aborted) return;
+      active.current = { controller, start: mic.start };
+      await api.liveTask(mic.id);
+    } catch (e) {
+      fail(e);
+    } finally {
+      if (active.current?.controller === controller) {
+        controller.abort();
+        active.current = null;
+        setLive(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (layout !== "panel") endLive();
+    const hidden = () => { if (document.hidden) endLive(); };
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("pagehide", endLive);
+    return () => {
+      document.removeEventListener("visibilitychange", hidden);
+      window.removeEventListener("pagehide", endLive);
+    };
+  }, [layout, endLive]);
 
   const refresh = useCallback(() => api.getState().then(setState).catch((e) => setError(errText(e))), []);
 
@@ -41,7 +92,14 @@ export default function App() {
       on<Dock>("dock", (dock) => setState((s) => (s ? { ...s, dock } : s))),
       on<AgentEvent>("agent", (ev) => {
         switch (ev.type) {
+          case "live_ready":
+            active.current?.start?.();
+            break;
+          case "step_timing":
+            setTiming(`Last step · model ${ev.model_total_ms} ms · actions ${ev.act_ms} ms · screen ${ev.observe_ms} ms`);
+            break;
           case "run_started":
+            setTiming("");
             setError("");
             setActivity("thinking");
             setDetail("");
@@ -160,9 +218,13 @@ export default function App() {
               signedIn={signedIn}
               signingIn={state.signing_in}
               running={state.running}
+              live={live}
+              allowLive={state.settings.use_api_key && !state.listening}
+              onLive={live ? endLive : beginLive}
               narration={narration}
               previous={previous}
               detail={detail}
+              timing={timing}
               error={error || state.notice || ""}
               partial={partial}
               onSubmit={(t) => call(() => (state.running ? api.steer(t) : api.runTask(t)))}
@@ -176,10 +238,10 @@ export default function App() {
           activity={currentActivity}
           running={state.running}
           listening={state.listening}
-          canListen={signedIn}
+          canListen={signedIn && !live}
           onGlyph={() => setLayout(panelOpen ? "rail" : "panel")}
           onMic={() => call(() => (state.listening ? api.voiceStop() : api.voiceStart()))}
-          onStop={() => call(() => api.stop())}
+          onStop={live ? endLive : () => call(() => api.stop())}
           settingsOpen={layout === "settings"}
           onSettings={() => setLayout(layout === "settings" ? "panel" : "settings")}
           dock={state.dock}

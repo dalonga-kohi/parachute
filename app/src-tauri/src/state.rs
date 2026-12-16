@@ -42,6 +42,7 @@ pub struct Core {
     pub signing_in: AtomicBool,
     /// Push-to-talk key currently held.
     pub ptt_held: AtomicBool,
+    pub live: Mutex<Option<(String, tokio::sync::mpsc::Sender<Vec<u8>>)>>,
     pub layout: Mutex<String>,
     notice: Mutex<Option<String>>,
 }
@@ -74,6 +75,7 @@ impl Core {
             models: RwLock::new(Vec::new()),
             signing_in: AtomicBool::new(false),
             ptt_held: AtomicBool::new(false),
+            live: Mutex::new(None),
             layout: Mutex::new("rail".into()),
             notice: Mutex::new(notice),
         });
@@ -180,10 +182,10 @@ impl Core {
             return;
         }
         let core = self.clone();
-        tauri::async_runtime::spawn(async move { core.run(text).await });
+        tauri::async_runtime::spawn(async move { core.run(text, None).await });
     }
 
-    async fn run(self: Arc<Self>, task: String) {
+    pub async fn run(self: Arc<Self>, task: String, audio: Option<tokio::sync::mpsc::Receiver<Vec<u8>>>) {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
         let app = self.app.clone();
         let forward = tauri::async_runtime::spawn(async move {
@@ -192,12 +194,16 @@ impl Core {
             }
         });
 
-        if self.settings.read().model.is_empty() {
+        if audio.is_none() && self.settings.read().model.is_empty() {
             if let Err(e) = self.refresh_models().await {
                 let _ = tx.send(AgentEvent::Error { message: format!("Couldn't load models: {e}") });
             }
         }
-        if let Err(e) = self.agent.run(task, tx.clone()).await {
+        let result = match audio {
+            Some(audio) => self.agent.run_live(tx.clone(), audio).await,
+            None => self.agent.run(task, tx.clone()).await,
+        };
+        if let Err(e) = result {
             let _ = tx.send(AgentEvent::Error { message: e.to_string() });
             let _ = tx.send(AgentEvent::RunFinished { summary: String::new(), steps: 0, ok: false });
         }
@@ -221,6 +227,11 @@ impl Core {
         self.platform.voice.set_sink(Arc::new(move |ev: VoiceEvent| {
             let Some(core) = weak.upgrade() else { return };
             let _ = core.app.emit("voice", &ev);
+            if core.live.lock().is_some() { return; }
+            if matches!(ev, VoiceEvent::Listening(true)) && core.is_ready() {
+                let agent = core.agent.clone();
+                tauri::async_runtime::spawn(async move { agent.warm_voice().await });
+            }
             if let VoiceEvent::Final(text) = ev {
                 core.submit(text);
             }

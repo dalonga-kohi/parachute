@@ -129,6 +129,8 @@ fn cursor_pos() -> Option<Point> {
 struct State {
     /// Latest change sequence number observed by the capture thread.
     seq: u64,
+    /// Timestamp of the latest content change, independent of GPU readback.
+    changed_at: Option<Instant>,
     /// Last frame read back to CPU memory.
     frame: Option<Arc<Frame>>,
     /// A consumer wants pixels for `seq`.
@@ -154,6 +156,7 @@ impl Shared {
     fn bump(&self) {
         let mut s = self.state.lock();
         s.seq += 1;
+        s.changed_at = Some(Instant::now());
         self.cv.notify_all();
     }
     fn publish(&self, frame: Frame) {
@@ -299,6 +302,12 @@ impl ScreenSource for DxgiScreen {
 
     fn current_seq(&self) -> Result<u64> {
         Ok(self.shared().current_seq())
+    }
+
+    fn stable_seq(&self, quiet: Duration) -> Option<u64> {
+        let shared = self.shared();
+        let state = shared.state.lock();
+        (state.error.is_none() && state.changed_at?.elapsed() >= quiet).then_some(state.seq)
     }
 
     /// No readback: settling and `watch` only need to know *that* the screen changed.
@@ -655,6 +664,7 @@ fn gdi_loop(shared: &Shared, mon: &MonitorHandle) -> Result<()> {
                 let seq = {
                     let mut s = shared.state.lock();
                     s.seq += 1;
+                    s.changed_at = Some(Instant::now());
                     s.seq
                 };
                 shared.publish(Frame {

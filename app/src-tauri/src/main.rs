@@ -50,6 +50,8 @@ fn main() {
             commands::sign_out,
             commands::list_models,
             commands::set_model,
+            commands::live_task,
+            commands::live_audio,
             commands::run_task,
             commands::steer,
             commands::stop,

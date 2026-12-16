@@ -9,9 +9,13 @@ interface Props {
   signedIn: boolean;
   signingIn: boolean;
   running: boolean;
+  live: boolean;
+  allowLive: boolean;
+  onLive: () => void;
   narration: string;
   previous: string;
   detail: string;
+  timing: string;
   error: string;
   partial: string;
   onSubmit: (text: string) => void;
@@ -92,6 +96,17 @@ export function CommandPanel(p: Props) {
         </Button>
       </div>
 
+      {(p.live || (p.allowLive && !p.running)) && (
+        <div className="flex items-center gap-3 px-1">
+          <Button size="sm" variant={p.live ? "danger" : "glass"} onClick={p.onLive}>
+            {p.live ? "Stop live voice" : "Start live voice"}
+          </Button>
+          <span className="text-xs text-muted-foreground" aria-live="polite">
+            {p.live ? "Live mic + screen · close panel to stop" : "Shares mic + screen with OpenAI · API charges apply"}
+          </span>
+        </div>
+      )}
+
       {(p.previous || p.narration || (p.running && p.detail) || p.error) && (
       <div className="flex flex-col gap-1.5 px-3 pb-1" aria-live="polite">
         {p.previous && <p className="line-clamp-1 text-[13px] text-white/25 transition-opacity">{p.previous}</p>}
@@ -102,6 +117,7 @@ export function CommandPanel(p: Props) {
             <span className="truncate">{p.detail}</span>
           </p>
         )}
+        {p.timing && <p className="text-[11px] tabular-nums text-muted-foreground">{p.timing}</p>}
         {p.error && <p className={cn("line-clamp-2 text-xs text-destructive/80")}>{p.error}</p>}
       </div>
       )}

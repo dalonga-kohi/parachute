@@ -260,6 +260,7 @@ pub enum VoiceEvent {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentEvent {
     RunStarted { task: String },
+    LiveReady,
     Status { text: String },
     /// Streaming assistant text (narration to the user).
     AssistantDelta { text: String },
