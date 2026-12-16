@@ -11,21 +11,13 @@ import { microphone } from "@/lib/live";
 import { startWindowDrag } from "@/lib/window-drag";
 import { cn } from "@/lib/utils";
 
-/** "Hey Parachute …" before the wake word has been confirmed. */
-const WAKE = /\b(hey|hi|ok|okay)?[,\s]*parachute\b/i;
 /** A step does not replace your words or a reply sooner than this. */
 const DWELL_MS = 1500;
 
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [layout, setLayoutState] = useState<Layout>("rail");
-  const [awakeUntil, setAwakeUntil] = useState(0);
   const [speaking, setSpeaking] = useState(false);
-  useEffect(() => {
-    if (!awakeUntil) return;
-    const id = window.setTimeout(() => setAwakeUntil(0), Math.max(0, awakeUntil - Date.now()));
-    return () => clearTimeout(id);
-  }, [awakeUntil]);
   const [activity, setActivity] = useState<Activity>("idle");
   const [narration, setNarration] = useState("");
   const [previous, setPrevious] = useState("");
@@ -37,7 +29,7 @@ export default function App() {
   const [hudKind, setHudKind] = useState<HudKind | null>(null);
   const [heard, setHeard] = useState("");
   const [pulse, setPulse] = useState(0);
-  const hud = useRef({ kind: null as HudKind | null, at: 0, timer: 0, speaking: false, gated: false, awake: false });
+  const hud = useRef({ kind: null as HudKind | null, at: 0, timer: 0, speaking: false });
   const hudShow = useCallback(function show(kind: HudKind) {
     const h = hud.current;
     clearTimeout(h.timer);
@@ -214,28 +206,25 @@ export default function App() {
             break;
         }
       }),
-      on<boolean>("awake", yes => setAwakeUntil(yes ? Date.now() + 30000 : 0)),
       on<VoiceEvent>("voice", (ev) => {
         const h = hud.current;
-        // With the wake phrase on, the mic hears everything: only show speech meant for us.
-        const forUs = (text: string) => !h.gated || h.awake || WAKE.test(text);
         if (ev.type === "speaking") { setSpeaking(ev.data); h.speaking = ev.data; }
         if (ev.type === "listening") {
           setState((s) => (s ? { ...s, listening: ev.data } : s));
-          if (!ev.data) { setPartial(""); setAwakeUntil(0); }
+          if (!ev.data) setPartial("");
         } else if (ev.type === "sound") {
           setHeard(`[${ev.data}]`);
           setPulse((n) => n + 1);
           hudShow("you");
         } else if (ev.type === "partial") {
           setPartial(ev.data);
-          if (ev.data && forUs(ev.data)) {
+          if (ev.data) {
             setPulse((n) => n + 1);
             hudShow("you");
           }
         } else if (ev.type === "final") {
           setPartial("");
-          if (ev.data && forUs(ev.data)) { setHeard(ev.data); hudShow("you"); }
+          if (ev.data) { setHeard(ev.data); hudShow("you"); }
         } else if (ev.type === "error") {
           setError(ev.data);
           hudShow("error");
@@ -289,13 +278,9 @@ export default function App() {
     ((state.listening && activity === "idle") || (phase === "listening" && detail === "Live · listening")) ? "listening" : activity;
   const left = state.dock === "left";
 
-  const gated = state.settings.wake_word && state.settings.always_listening;
-  const awake = awakeUntil > 0;
-  hud.current.gated = gated;
-  hud.current.awake = awake;
-  const hearing = !!partial && (!gated || awake || WAKE.test(partial));
-  // Always listening keeps the mic open; the blob only perks up when it is spoken to.
-  const attentive = hearing || phase === "listening" || (state.listening && (gated ? awake : !state.settings.always_listening));
+  const hearing = !!partial;
+  // Always listening keeps the mic open; the blob only perks up while you speak.
+  const attentive = hearing || phase === "listening" || (state.listening && !state.settings.always_listening);
   const blob: BlobState = speaking ? "speaking" : activity === "error" ? "error" : activity === "acting" ? "acting"
     : activity === "thinking" ? "thinking" : attentive ? "listening" : "idle";
   const hudText = hudKind === "you" ? (hearing ? partial : heard) : hudKind === "bot" ? narration
@@ -370,8 +355,6 @@ export default function App() {
                 locked: switching || live || state.running,
                 localMic: state.listening,
                 speaking,
-                wake: state.settings.wake_word && state.settings.always_listening,
-                awake: awakeUntil > 0,
                 onMonitor: async (monitor) => {
                   setSwitching(true);
                   try {

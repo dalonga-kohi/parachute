@@ -1,4 +1,4 @@
-/// Match a leading phrase only, including punctuation inserted by dictation.
+/// The command after a leading "hey Parachute", if the user still says it. Match a leading phrase only, including punctuation inserted by dictation.
 pub fn after_wake(text: &str) -> Option<&str> {
     let separator = |c: char| c.is_whitespace() || c.is_ascii_punctuation();
     let mut rest = text.trim_start_matches(separator);

@@ -142,10 +142,7 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
           <Row label="Always listening">
             <Switch checked={s.always_listening} onCheckedChange={(v) => set("always_listening", v)} />
           </Row>
-          <Row label="Require “Hey Parachute”">
-            <Switch checked={s.wake_word} onCheckedChange={v => set("wake_word", v)} />
-          </Row>
-          <p className="pb-3 text-xs leading-5 text-muted-foreground">With Always listening on, Parachute listens for the wake phrase. Follow-ups are accepted for 30 seconds. Say “go to sleep” to end early.</p>
+          <p className="pb-3 text-xs leading-5 text-muted-foreground">With Always listening on, everything you say is a command. No wake phrase is needed.</p>
         </Section>
 
         <Section title="Control">

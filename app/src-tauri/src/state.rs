@@ -297,11 +297,10 @@ impl Core {
     /// Esc pressed twice within a second: stop the agent and end any voice session. When
     /// nothing is running, only silence speech, so Esc in other apps keeps its meaning.
     pub fn escape_stop(&self) {
-        // Background wake-phrase listening is a setting, not a session; it keeps running.
+        // Background listening is a setting, not a session; it keeps running.
         let session = self.platform.voice.is_listening() && !self.settings.read().always_listening;
         if self.agent.is_running() || self.live.lock().is_some() || session {
             self.stop();
-            let _ = self.app.emit("awake", false);
         } else {
             self.platform.voice.stop_speaking();
         }
@@ -309,50 +308,24 @@ impl Core {
 
     fn install_voice_sink(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
-        let awake = Mutex::new(None::<std::time::Instant>);
         let speaking = AtomicBool::new(false);
         self.platform.voice.set_sink(Arc::new(move |ev: VoiceEvent| {
             let Some(core) = weak.upgrade() else { return };
             if let VoiceEvent::Speaking(value) = &ev {
                 speaking.store(*value, Ordering::SeqCst);
             }
-            let gated = {
-                let s = core.settings.read();
-                s.always_listening && s.wake_word && !core.ptt_held.load(Ordering::SeqCst)
-            };
-            if matches!(&ev, VoiceEvent::Listening(false)) { *awake.lock() = None; }
-            if gated && matches!(&ev, VoiceEvent::Partial(_) | VoiceEvent::Final(_)) {
-                if !core.platform.voice.is_listening() { return; }
-            } else {
-                let _ = core.app.emit("voice", &ev);
-            }
+            let _ = core.app.emit("voice", &ev);
             if core.live.lock().is_some() { return; }
             if matches!(ev, VoiceEvent::Listening(true)) { core.prewarm(); }
             // Whisper can revise words across snapshots. Only completed audio may act.
             if let VoiceEvent::Final(text) = ev {
                 if !core.is_ready() { return; }
-                if gated {
-                    let mut until = awake.lock();
-                    let now = std::time::Instant::now();
-                    let command = parachute_core::presence::after_wake(&text);
-                    if command.is_none() && (speaking.load(Ordering::SeqCst)
-                        || !until.is_some_and(|deadline| deadline > now)) { return; }
-                    *until = Some(now + std::time::Duration::from_secs(30));
-                    let message = command.unwrap_or(&text);
-                    if command.is_some() {
-                        core.platform.voice.stop_speaking();
-                        crate::window::wake(&core.app, &core);
-                    }
-                    if message.trim_end_matches(['.', '!', '?']).eq_ignore_ascii_case("go to sleep") {
-                        *until = None;
-                        let _ = core.app.emit("awake", false);
-                        return;
-                    }
-                    let _ = core.app.emit("awake", true);
-                    if !message.is_empty() { core.submit(message.to_owned()); }
-                } else {
-                    core.submit(text);
-                }
+                // An open mic can hear Parachute's own spoken reply; push-to-talk is deliberate.
+                let open_mic = core.settings.read().always_listening && !core.ptt_held.load(Ordering::SeqCst);
+                if open_mic && speaking.load(Ordering::SeqCst) { return; }
+                // No wake phrase is needed, but saying it out of habit should not reach the agent.
+                let command = parachute_core::presence::after_wake(&text).unwrap_or(&text).trim();
+                if !command.is_empty() { core.submit(command.to_owned()); }
             }
         }));
     }

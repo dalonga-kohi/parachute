@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub const NAMESPACE: &str = "parachute";
+/// Longest fixed pause a `wait` step may add.
+pub const MAX_WAIT_MS: u32 = 1500;
 
 /// The single namespace tool sent with every request. Descriptions are kept short: they are
 /// re-read on every turn and tokens cost latency.
@@ -17,7 +19,7 @@ pub fn tool_schema() -> Value {
         "properties": {
             "do": {"type": "string", "enum": [
                 "click", "click_element", "move", "hover", "drag", "scroll", "type", "set_value",
-                "key", "scroll_into_view", "focus_element", "focus_window", "launch", "wait", "shortcut"
+                "key", "scroll_into_view", "focus_element", "focus_window", "launch", "shortcut"
             ]},
             "x": xy, "y": xy,
             "button": {"type": "string", "enum": ["left", "right", "middle"]},
@@ -30,9 +32,8 @@ pub fn tool_schema() -> Value {
             "keys": {"type": "array", "items": {"type": "string"}, "description": "chord, e.g. [\"ctrl\",\"l\"], [\"enter\"], [\"win\",\"r\"]"},
             "repeat": {"type": "integer", "minimum": 1, "maximum": 32, "description": "key step only, e.g. Tab 4 times to navigate a form"},
             "hwnd": {"type": "integer"},
-            "target": {"type": "string", "description": "app name, path, URL or ms-settings: URI. For shortcut use files, calculator, settings, display, sound, task_manager, mute, louder, quieter, play_pause, next_track, github, web_search, github_search, spotify_search, vscode, new_tab, reopen_tab or next_tab. Searches use text. Tab shortcuts require a focused browser."},
-            "args": {"type": "string"},
-            "ms": {"type": "integer", "minimum": 0, "maximum": 10000}
+            "target": {"type": "string", "description": "app name (e.g. spotify, chrome), path, URL (e.g. https://youtube.com) or ms-settings: URI. For shortcut use files, calculator, settings, display, sound, task_manager, mute, louder, quieter, play_pause, next_track, github, web_search, github_search, spotify_search, vscode, new_tab, reopen_tab or next_tab. Searches use text. Tab shortcuts require a focused browser."},
+            "args": {"type": "string"}
         },
         "required": ["do"],
         "additionalProperties": false
@@ -99,7 +100,7 @@ pub fn tool_schema() -> Value {
             {
                 "type": "function",
                 "name": "say",
-                "description": "Tell the user something short (spoken aloud if voice is on).",
+                "description": "Tell the user something mid-task (spoken aloud if voice is on).",
                 "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"], "additionalProperties": false}
             },
             {
@@ -125,7 +126,7 @@ pub fn tool_schema() -> Value {
             {
                 "type": "function",
                 "name": "done",
-                "description": "Finish the task with a one-line summary.",
+                "description": "Finish the task. summary is your reply to the user: what you did, or the complete answer when they asked for information.",
                 "parameters": {"type": "object", "properties": {"summary": {"type": "string"}}, "required": ["summary"], "additionalProperties": false}
             }
         ]
@@ -344,14 +345,16 @@ pub fn plan_step(
             p.caption = "Shortcut";
         }
         "launch" => {
-            let target = string(step, "target")?;
+            let target = launch_target(string(step, "target")?);
             let args = step.get("args").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-            p.summary = format!("launch {}", clip(target, 60));
-            p.action = Some(Action::Launch { target: target.to_string(), args });
+            p.summary = format!("launch {}", clip(&target, 60));
+            p.action = Some(Action::Launch { target, args });
             p.caption = "Opening";
         }
+        // Not offered to the model any more: every batch already waits for the screen to settle
+        // before observing. Kept short for models that still send one.
         "wait" => {
-            let ms = step.get("ms").and_then(Value::as_u64).unwrap_or(500).min(10_000) as u32;
+            let ms = step.get("ms").and_then(Value::as_u64).unwrap_or(300).min(MAX_WAIT_MS as u64) as u32;
             p.summary = format!("wait {ms}ms");
             p.wait_ms = ms;
             p.caption = "Waiting";
@@ -417,17 +420,41 @@ pub fn plan_act(
         if let Some((c, _)) = p.cursor {
             cursor = Some(c);
         }
-        let repeat = match s.get("repeat") {
-            None => 1,
-            Some(n) if matches!(p.action, Some(Action::KeyCombo { .. })) => n.as_u64()
-                .filter(|n| (1..=32).contains(n))
-                .ok_or_else(|| anyhow!("step {}: repeat must be an integer from 1 to 32", i + 1))?,
-            Some(_) => bail!("step {}: repeat is only supported for key steps", i + 1),
+        // Models often fill every field (`"repeat": 1` or `null` on a click). That must
+        // never fail the batch: only key and scroll steps repeat, everything else runs once.
+        let repeat = match &p.action {
+            Some(Action::KeyCombo { .. } | Action::Scroll { .. }) => repeat_count(s.get("repeat")),
+            _ => 1,
         };
         // Preserve cancellation and error reporting between individual presses.
         out.extend(std::iter::repeat_n(p, repeat as usize));
     }
     Ok((out, observe))
+}
+
+/// A bare domain such as `youtube.com` or `www.youtube.com/watch?v=x` is a web address to
+/// Windows only with a scheme; without one, opening it fails with "not found".
+pub fn launch_target(target: &str) -> String {
+    let t = target.trim();
+    let host = t.split(['/', '?', '#']).next().unwrap_or("");
+    let tld = host.rsplit('.').next().unwrap_or("");
+    let file_ext = ["exe", "lnk", "bat", "cmd", "msc", "msi", "ps1", "txt", "pdf", "docx", "xlsx", "png", "jpg", "html", "url"];
+    let is_domain = !t.contains("://")
+        && !t.contains(['\\', ' ', ':'])
+        && host.contains('.')
+        && !host.starts_with('.')
+        && host.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && (2..=12).contains(&tld.len())
+        && tld.chars().all(|c| c.is_ascii_alphabetic())
+        && !file_ext.contains(&tld.to_ascii_lowercase().as_str());
+    if is_domain { format!("https://{t}") } else { t.to_string() }
+}
+
+/// `repeat` as a count from 1 to 32; missing, null, zero or non-numbers mean once.
+fn repeat_count(v: Option<&Value>) -> u64 {
+    v.and_then(|n| n.as_u64().or_else(|| n.as_f64().filter(|f| f.is_finite() && *f > 0.0).map(|f| f.round() as u64)))
+        .unwrap_or(1)
+        .clamp(1, 32)
 }
 
 fn parse_color(s: Option<&str>) -> Option<String> {
@@ -529,10 +556,23 @@ mod tests {
         assert_eq!(steps.len(), 5);
         assert!(steps[..4].iter().all(|s| s.summary == "shift+tab"));
         assert_eq!(steps[4].summary, "enter");
-        for bad in [json!(0), json!(33), json!(1.5)] {
-            assert!(plan(json!([{"do":"key","keys":["tab"],"repeat":bad}])).is_err());
+        for (given, runs) in [(json!(0), 1), (json!(33), 32), (json!(1.5), 2), (json!(null), 1), (json!("x"), 1)] {
+            assert_eq!(plan(json!([{"do":"key","keys":["tab"],"repeat":given}])).unwrap().0.len(), runs);
         }
-        assert!(plan(json!([{"do":"wait","ms":1,"repeat":2}])).is_err());
+        assert_eq!(plan(json!([{"do":"scroll","x":1,"y":1,"dy":3,"repeat":2}])).unwrap().0.len(), 2);
+    }
+
+    #[test]
+    fn repeat_on_other_steps_never_fails_the_batch() {
+        // The model filling `repeat` on clicks, launches and waits used to fail every batch,
+        // so only key presses worked.
+        let (steps, _) = plan_act(&json!({"steps": [
+            {"do":"click","x":10,"y":20,"repeat":1},
+            {"do":"launch","target":"notepad","repeat":null},
+            {"do":"click","x":10,"y":20,"repeat":3},
+            {"do":"wait","ms":1,"repeat":2}
+        ]}), &map(), &HashMap::new(), None).unwrap();
+        assert_eq!(steps.len(), 4);
     }
 
     #[test]
@@ -573,7 +613,7 @@ mod tests {
         assert_eq!(steps[2].action, Some(Action::KeyCombo { keys: vec!["ctrl".into(), "l".into()] }));
         assert_eq!(steps[3].cursor.map(|c| c.0), Some(Point::new(120, 210)));
         assert_eq!(steps[4].action, Some(Action::Scroll { at: Some(Point::new(11, 11)), dx: 0, dy: 3 }));
-        assert_eq!(steps[5].wait_ms, 10_000);
+        assert_eq!(steps[5].wait_ms, MAX_WAIT_MS);
         assert!(steps[5].action.is_none());
     }
 
@@ -637,6 +677,18 @@ pub fn shortcut(target: &str, query: Option<&str>) -> Result<Action> {
         }
         _ => bail!("Unknown shortcut"),
     })
+}
+
+#[test]
+fn bare_domains_become_urls() {
+    assert_eq!(launch_target("youtube.com"), "https://youtube.com");
+    assert_eq!(launch_target(" www.youtube.com/watch?v=1 "), "https://www.youtube.com/watch?v=1");
+    assert_eq!(launch_target("https://youtube.com"), "https://youtube.com");
+    assert_eq!(launch_target("notepad.exe"), "notepad.exe");
+    assert_eq!(launch_target("spotify"), "spotify");
+    assert_eq!(launch_target("C:\\Windows\\notepad.exe"), "C:\\Windows\\notepad.exe");
+    assert_eq!(launch_target("ms-settings:display"), "ms-settings:display");
+    assert_eq!(launch_target("report.pdf"), "report.pdf");
 }
 
 #[test]

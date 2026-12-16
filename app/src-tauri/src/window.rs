@@ -25,7 +25,7 @@ fn layout_size(layout: &str) -> (f64, f64) {
         "panel" => (468.0, 420.0),
         "settings" => (468.0, 640.0),
         "orb" => (HUD_ORB, HUD_ORB),
-        "hud" => (480.0, 248.0),
+        "hud" => (480.0, 344.0),
         _ => (RAIL_WIDTH, 420.0),
     }
 }
@@ -324,21 +324,6 @@ pub(crate) fn set_layout(app: &AppHandle, core: &Arc<Core>, layout: &str) {
     *core.layout.lock() = layout.to_string();
     let _ = app.emit("layout", layout);
     if layout == "panel" { core.prewarm(); }
-}
-
-/// The wake phrase was heard. With the HUD on, stay in it (and leave focus with the user's
-/// app); otherwise open the panel.
-pub fn wake(app: &AppHandle, core: &Arc<Core>) {
-    if core.settings.read().minimal_hud {
-        if let Some(w) = main_window(app) {
-            if !w.is_visible().unwrap_or(true) {
-                let _ = w.show();
-            }
-        }
-    } else {
-        set_layout(app, core, "panel");
-        focus_main(app);
-    }
 }
 
 pub fn focus_main(app: &AppHandle) {

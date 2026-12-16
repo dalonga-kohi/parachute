@@ -18,7 +18,6 @@ export interface Settings {
   cursor_mode: CursorMode;
   voice_replies: boolean;
   always_listening: boolean;
-  wake_word: boolean;
   continuous_live: boolean;
   expressive_voice: boolean;
   mcp_executable: string;

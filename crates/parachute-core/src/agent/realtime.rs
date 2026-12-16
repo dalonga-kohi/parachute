@@ -610,7 +610,7 @@ mod tests {
             emit(&mut server, batch).await;
             loop {
                 if let AgentEvent::ActionStarted { summary } = rx.recv().await.unwrap() {
-                    assert_eq!(summary, "wait 10000ms");
+                    assert_eq!(summary, "wait 1500ms");
                     break;
                 }
             }

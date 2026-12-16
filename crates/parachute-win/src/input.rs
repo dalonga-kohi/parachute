@@ -14,14 +14,15 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{COLORREF, HWND, POINT};
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, IsIconic,
-    IsWindow, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow, WHEEL_DELTA,
+    BringWindowToTop, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowThreadProcessId, IsIconic, IsWindow, LWA_ALPHA, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, WHEEL_DELTA, WS_EX_LAYERED, WS_EX_TRANSPARENT,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -30,6 +31,52 @@ const TYPE_CHUNK: usize = 48;
 const TYPE_CHUNK_PAUSE: Duration = Duration::from_millis(2);
 const DRAG_STEP_PX: f32 = 24.0;
 const DRAG_STEP_PAUSE: Duration = Duration::from_millis(8);
+/// How long Parachute's own windows stay click-through after the agent's pointer input, so the
+/// raw input thread has hit-tested every injected event before they take clicks again.
+const PASS_THROUGH_HOLD: Duration = Duration::from_millis(60);
+
+/// Parachute's HUD, rail and panel are hidden from the model's screenshots, so the model aims
+/// at whatever it sees under them (an address bar, a search box). While the agent clicks,
+/// scrolls or drags there, those windows let the input through to the app below.
+struct PassThrough(Vec<(HWND, isize)>);
+
+impl PassThrough {
+    fn at(points: &[Point]) -> Self {
+        let mut changed: Vec<(HWND, isize)> = Vec::new();
+        for p in points {
+            for hwnd in crate::guard::own_windows_at(POINT { x: p.x, y: p.y }) {
+                if changed.iter().any(|(h, _)| *h == hwnd) {
+                    continue;
+                }
+                unsafe {
+                    let old = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    let layered = old & WS_EX_LAYERED.0 as isize != 0;
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, old | (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize);
+                    if !layered {
+                        // A newly layered window is invisible until it has attributes.
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                    }
+                    changed.push((hwnd, old));
+                }
+            }
+        }
+        Self(changed)
+    }
+}
+
+impl Drop for PassThrough {
+    fn drop(&mut self) {
+        if self.0.is_empty() {
+            return;
+        }
+        std::thread::sleep(PASS_THROUGH_HOLD);
+        for &(hwnd, old) in &self.0 {
+            unsafe {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, old);
+            }
+        }
+    }
+}
 
 pub struct WinInput {
     uia: Arc<UiaWorker>,
@@ -55,6 +102,7 @@ impl WinInput {
 
     /// Wrap pointer events with a move to `target` and (Restore mode) a move back.
     fn pointer_batch(&self, target: Point, body: Vec<INPUT>) -> Result<()> {
+        let _through = PassThrough::at(&[target]);
         let restore = (self.mode() == CursorMode::Restore).then(real_cursor);
         let mut batch = Vec::with_capacity(body.len() + 2);
         batch.push(mouse_move_abs(target));
@@ -82,6 +130,7 @@ impl WinInput {
         if path.len() < 2 {
             anyhow::bail!("drag needs at least two points");
         }
+        let _through = PassThrough::at(path);
         let restore = (self.mode() == CursorMode::Restore).then(real_cursor);
         let (down, up) = button_flags(button);
         send(&[mouse_move_abs(path[0]), mouse_flags(down, 0)])?;
@@ -213,6 +262,7 @@ impl WinInput {
             }
             Action::Hover { at } => {
                 *self.agent_pos.lock() = Some(*at);
+                let _through = PassThrough::at(&[*at]);
                 send(&[mouse_move_abs(*at)]).map(|_| format!("hovering at ({},{})", at.x, at.y))
             }
             Action::Click { at, button, count } => self.click(*at, *button, *count),
@@ -567,6 +617,15 @@ fn focus_window(hwnd: i64) -> Result<String> {
     }
 }
 
+fn start_search(name: &str) -> Result<String> {
+    key_combo(&["win".into()])?;
+    std::thread::sleep(Duration::from_millis(450));
+    type_text(name)?;
+    std::thread::sleep(Duration::from_millis(700));
+    key_combo(&["enter".into()])?;
+    Ok(format!("'{name}' is not a registered app name; opened the top Start search result for it"))
+}
+
 fn launch(target: &str, args: Option<&str>) -> Result<String> {
     let file = HSTRING::from(target);
     let params = args.map(HSTRING::from);
@@ -583,6 +642,10 @@ fn launch(target: &str, args: Option<&str>) -> Result<String> {
     let code = r.0 as isize;
     if code > 32 {
         Ok(format!("launched {target}"))
+    } else if matches!(code, 2 | 3) && !target.contains(['\\', '/', ':']) && !target.trim().is_empty() {
+        // Store apps and many installed apps have no name ShellExecute knows: open them the
+        // way a person would, from Start search.
+        start_search(target.trim())
     } else {
         let why = match code {
             2 | 3 => "not found",

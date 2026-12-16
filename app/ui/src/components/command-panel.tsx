@@ -4,7 +4,6 @@ import { ArrowUp, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/input";
 import { Glyph } from "./glyph";
-import { cn } from "@/lib/utils";
 
 import { Companion } from "./companion";
 import type { Settings } from "@/lib/api";
@@ -128,7 +127,7 @@ export function CommandPanel(p: Props) {
       {(p.previous || p.narration || (p.running && p.detail) || p.error) && (
       <div className="flex flex-col gap-1.5 px-3 pb-1" aria-live="polite">
         {p.previous && <p className="line-clamp-1 text-[13px] text-white/25 transition-opacity">{p.previous}</p>}
-        {p.narration && <p className="line-clamp-3 text-[14px] leading-5 text-white/90">{p.narration}</p>}
+        {p.narration && <p className="whitespace-pre-wrap break-words text-[14px] leading-5 text-white/90 select-text">{p.narration}</p>}
         {p.running && p.detail && (
           <p className="flex items-center gap-1.5 truncate text-xs text-muted-foreground">
             <Loader2 className="size-3 animate-spin" strokeWidth={1.5} />
@@ -136,7 +135,7 @@ export function CommandPanel(p: Props) {
           </p>
         )}
         {p.timing && <p className="text-[11px] tabular-nums text-muted-foreground">{p.timing}</p>}
-        {p.error && <p className={cn("line-clamp-2 text-xs text-destructive/80")}>{p.error}</p>}
+        {p.error && <p className="whitespace-pre-wrap break-words text-xs text-destructive/80 select-text">{p.error}</p>}
       </div>
       )}
       <Companion settings={p.settings} busy={p.running || p.live} onSave={p.saveTools} onReset={p.resetDisplay} />

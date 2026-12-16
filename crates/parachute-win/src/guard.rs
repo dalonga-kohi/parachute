@@ -138,13 +138,22 @@ fn foreground_is_own() -> bool {
 }
 
 fn over_own_window(pt: POINT) -> bool {
-    OWN_WINDOWS.lock().iter().any(|&h| unsafe {
-        let hwnd = HWND(h as *mut core::ffi::c_void);
-        let mut r = RECT::default();
-        IsWindowVisible(hwnd).as_bool()
-            && GetWindowRect(hwnd, &mut r).is_ok()
-            && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
-    })
+    !own_windows_at(pt).is_empty()
+}
+
+/// Parachute's own visible windows under a screen point.
+pub(crate) fn own_windows_at(pt: POINT) -> Vec<HWND> {
+    OWN_WINDOWS
+        .lock()
+        .iter()
+        .map(|&h| HWND(h as *mut core::ffi::c_void))
+        .filter(|&hwnd| unsafe {
+            let mut r = RECT::default();
+            IsWindowVisible(hwnd).as_bool()
+                && GetWindowRect(hwnd, &mut r).is_ok()
+                && pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom
+        })
+        .collect()
 }
 
 fn escape_pressed() {

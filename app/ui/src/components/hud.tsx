@@ -29,13 +29,15 @@ interface Props {
   onSubmit: (text: string) => void;
 }
 
-/** How long the prompt stays after things go quiet, and after the pointer leaves. */
+/** How long the prompt stays after things go quiet (longer for long replies), and after the pointer leaves. */
 const QUIET_MS = 6000;
+const QUIET_PER_CHAR_MS = 50;
+const QUIET_MAX_MS = 45000;
 const HOVER_MS = 1200;
 /** Matches the prompt's fade-out, so the window shrinks only once the prompt is gone. */
 const FADE_MS = 350;
 
-/** The minimal HUD: the blob, and under it a prompt that shows one line at a time. */
+/** The minimal HUD: the blob, and under it a prompt that shows one message at a time. */
 export function Hud(p: Props) {
   const [text, setText] = useState("");
   const [focused, setFocused] = useState(false);
@@ -49,7 +51,8 @@ export function Hud(p: Props) {
   useEffect(() => {
     setQuiet(false);
     if (p.active) return;
-    const id = window.setTimeout(() => setQuiet(true), QUIET_MS);
+    const length = p.message?.text.length ?? 0;
+    const id = window.setTimeout(() => setQuiet(true), Math.min(QUIET_MAX_MS, QUIET_MS + length * QUIET_PER_CHAR_MS));
     return () => clearTimeout(id);
   }, [p.active, p.message?.text, p.message?.kind]);
 
@@ -175,7 +178,8 @@ export function Hud(p: Props) {
               key={message.kind}
               aria-live="polite"
               className={cn(
-                "hud-line pointer-events-none line-clamp-3 text-[15px] leading-6",
+                // The whole reply, scrollable; never cut short.
+                "hud-line max-h-[192px] overflow-y-auto whitespace-pre-wrap break-words pr-1 text-[15px] leading-6",
                 message.kind === "you" && "text-white/60",
                 message.kind === "bot" && "text-white/90",
                 message.kind === "detail" && "flex items-center gap-1.5 text-[13px] text-muted-foreground",

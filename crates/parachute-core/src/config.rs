@@ -34,7 +34,6 @@ pub struct Settings {
     pub voice_replies: bool,
     /// Keep listening for voice commands continuously (otherwise push-to-talk).
     pub always_listening: bool,
-    pub wake_word: bool,
     pub continuous_live: bool,
     pub expressive_voice: bool,
     pub mcp_executable: String,
@@ -83,7 +82,6 @@ impl Default for Settings {
             cursor_mode: CursorMode::Restore,
             voice_replies: true,
             always_listening: false,
-            wake_word: true,
             continuous_live: false,
             expressive_voice: true,
             mcp_executable: String::new(),
