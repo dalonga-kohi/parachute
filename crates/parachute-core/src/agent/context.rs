@@ -57,8 +57,6 @@ pub struct Observation {
     pub map: ModelSpace,
     /// Element id → screen-space rect (for cursor animation and validation).
     pub elements: HashMap<String, Rect>,
-    /// Element id → (role, name), for local safety checks.
-    pub labels: HashMap<String, (String, String)>,
     pub seq: u64,
 }
 
@@ -87,11 +85,10 @@ pub fn describe(
     map: &ModelSpace,
     monitor: Rect,
     note: Option<&str>,
-) -> (String, HashMap<String, Rect>, HashMap<String, (String, String)>, usize) {
+) -> (String, HashMap<String, Rect>, usize) {
     let mut text = String::with_capacity(4096);
     let _ = write!(text, "Screen {}x{}.", map.model_width, map.model_height);
     let mut elements = HashMap::new();
-    let mut labels = HashMap::new();
     let mut count = 0;
     if let Some(snap) = snapshot {
         if let Some(WindowInfo { title, process, .. }) = &snap.window {
@@ -107,7 +104,6 @@ pub fn describe(
                 continue;
             }
             elements.insert(e.id.clone(), on_screen);
-            labels.insert(e.id.clone(), (e.role.clone(), e.name.clone()));
             count += 1;
             if lines >= MAX_ELEMENT_LINES {
                 continue;
@@ -138,7 +134,7 @@ pub fn describe(
     if let Some(n) = note {
         let _ = write!(text, "\n{n}");
     }
-    (text, elements, labels, count)
+    (text, elements, count)
 }
 
 pub fn user_text(text: &str) -> Value {
@@ -420,9 +416,8 @@ mod tests {
             truncated: false,
             elapsed_ms: 1,
         };
-        let (text, map_el, labels, n) = describe(Some(&snap), &map, monitor, None);
+        let (text, map_el, n) = describe(Some(&snap), &map, monitor, None);
         assert_eq!(n, 1);
-        assert_eq!(labels["e1"], ("button".to_string(), "Save \"now\"".to_string()));
         assert!(text.contains("e1 button \"Save 'now'\" @100,50 40x20"), "{text}");
         assert!(!text.contains("e2"));
         assert!(map_el.contains_key("e1"));

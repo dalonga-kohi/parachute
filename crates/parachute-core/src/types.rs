@@ -253,6 +253,8 @@ pub enum VoiceEvent {
     Final(String),
     /// TTS started/stopped speaking.
     Speaking(bool),
+    /// Speech model download or loading progress.
+    Status(String),
     Error(String),
 }
 

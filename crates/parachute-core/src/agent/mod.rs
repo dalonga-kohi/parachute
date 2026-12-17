@@ -19,7 +19,7 @@ pub use tools::{shortcut, tool_schema};
 use crate::config::Settings;
 use crate::openai::{ModelClient, ResponsesSession};
 use crate::platform::Platform;
-use crate::types::{Action, AgentEvent, CursorState, Frame, Point, Rect, SnapshotOptions, UiSnapshot};
+use crate::types::{AgentEvent, CursorState, Frame, Point, Rect, SnapshotOptions, UiSnapshot};
 use crate::Result;
 use anyhow::{anyhow, bail};
 use context::{
@@ -45,7 +45,6 @@ const STREAM_IDLE: Duration = Duration::from_secs(90);
 /// How long to wait for the automatic continuation after a steer.
 const CONTINUATION_WAIT: Duration = Duration::from_secs(10);
 /// Sending a message or permanently deleting waits this long for Esc.
-const REVIEW_PAUSE: Duration = Duration::from_secs(3);
 /// Physical input this recent means the user is using the PC: the agent yields.
 const TAKEOVER_RECENT: Duration = Duration::from_millis(600);
 /// The agent resumes after the user's mouse and keyboard have been still this long.
@@ -828,7 +827,7 @@ impl Run<'_> {
         let image = image?;
         let map = image.map;
         let monitor = Rect::new(frame.origin.x, frame.origin.y, frame.width as i32, frame.height as i32);
-        let (text, elements, labels, count) = describe(snapshot.as_ref(), &map, monitor, note);
+        let (text, elements, count) = describe(snapshot.as_ref(), &map, monitor, note);
         self.emit(AgentEvent::Observation {
             seq: frame.seq,
             width: map.model_width,
@@ -841,7 +840,6 @@ impl Run<'_> {
             text,
             map,
             elements,
-            labels,
             seq: frame.seq,
         })
     }
@@ -918,23 +916,6 @@ impl Run<'_> {
             Ok(p) => p,
             Err(e) => return Ok(ToolResult { output: format!("error: {e} (nothing executed)"), observe: false, done: None }),
         };
-        if self.settings.review_sensitive {
-            // The model's flag is one signal; the app's own control names are another, so a
-            // forgotten flag does not skip the review.
-            let mut kind = tools::review_kind(args);
-            let mut targets = Vec::new();
-            for step in &steps {
-                if let Some((rect, label)) = self.click_target(step) {
-                    kind = kind.or_else(|| label.and_then(|(role, name)| tools::sensitive_control(&role, &name)));
-                    targets.push(rect);
-                }
-            }
-            if let Some(kind) = kind {
-                if let Some(stopped) = self.review(kind, &targets).await? {
-                    return Ok(stopped);
-                }
-            }
-        }
         let total = steps.len();
         let overlay = self.platform().overlay.clone();
         for (i, step) in steps.into_iter().enumerate() {
@@ -991,84 +972,6 @@ impl Run<'_> {
             }
         }
         Ok(ToolResult { output: format!("ok ({total} step{})", if total == 1 { "" } else { "s" }), observe, done: None })
-    }
-
-    /// The control a click step lands on (screen rect) and its role and name, if known.
-    fn click_target(&self, step: &tools::PlannedStep) -> Option<(Rect, Option<(String, String)>)> {
-        let obs = self.obs.as_ref()?;
-        let point = match step.action.as_ref()? {
-            Action::ElementInvoke { element_id } => {
-                let rect = *obs.elements.get(element_id)?;
-                return Some((rect, obs.labels.get(element_id).cloned()));
-            }
-            Action::Click { at, .. } => at.or(step.cursor.map(|(p, _)| p)).or(self.cursor)?,
-            _ => return None,
-        };
-        // The smallest listed control under the point is the one that receives the click.
-        let hit = obs
-            .elements
-            .iter()
-            .filter(|(_, r)| r.contains(point))
-            .min_by_key(|(_, r)| r.w as i64 * r.h as i64);
-        Some(match hit {
-            Some((id, r)) => (*r, obs.labels.get(id).cloned()),
-            None => (Rect::new(point.x - 24, point.y - 24, 48, 48), None),
-        })
-    }
-
-    async fn latest_frame(&self) -> Option<Arc<Frame>> {
-        let screen = self.platform().screen.clone();
-        tokio::task::spawn_blocking(move || screen.latest()).await.ok()?.ok()
-    }
-
-    /// Give the user a few seconds to press Esc before a send, permanent delete or payment.
-    /// Afterwards the targets must still look as they did, so a click never lands on something
-    /// that moved in during the pause. Returns the tool result when nothing should run.
-    async fn review(&mut self, kind: &'static str, targets: &[Rect]) -> Result<Option<ToolResult>> {
-        let input = self.platform().input.clone();
-        let overlay = self.platform().overlay.clone();
-        let escapes = input.escape_presses();
-        let before = if targets.is_empty() { None } else { self.latest_frame().await };
-        let verb = match kind {
-            "send" => "Sending",
-            "purchase" => "Paying",
-            _ => "Deleting",
-        };
-        let started = Instant::now();
-        let mut shown = 0;
-        let mut cancel = self.cancel.clone();
-        loop {
-            let left = REVIEW_PAUSE.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                let after = match before { Some(_) => self.latest_frame().await, None => None };
-                if let (Some(a), Some(b)) = (&before, &after) {
-                    if targets.iter().any(|r| crate::frame::patch_changed(a, b, *r)) {
-                        overlay.caption(None);
-                        self.emit(AgentEvent::Status { text: "Target changed during review".into() });
-                        let output = format!("The target changed during the review, so this {kind} was not run. Check the new screen before trying again.");
-                        return Ok(Some(ToolResult { output, observe: true, done: None }));
-                    }
-                }
-                return Ok(None);
-            }
-            if input.escape_presses() != escapes {
-                overlay.caption(None);
-                self.emit(AgentEvent::Status { text: format!("{verb} cancelled") });
-                let output = format!("The user pressed Esc to cancel this {kind}. Nothing was run. Do not retry unless they ask.");
-                return Ok(Some(ToolResult { output, observe: false, done: None }));
-            }
-            let secs = left.as_millis().div_ceil(1000) as u64;
-            if secs != shown {
-                shown = secs;
-                let text = format!("{verb} in {secs} s · Esc to cancel");
-                overlay.caption(Some(&text));
-                self.emit(AgentEvent::Status { text });
-            }
-            tokio::select! {
-                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-                _ = cancel.changed() => if self.cancelled() { return Err(Cancelled.into()) },
-            }
-        }
     }
 
     fn user_active(&self) -> bool {
@@ -1361,46 +1264,16 @@ mod tests {
         (result, t.elapsed())
     }
 
-    fn send_batch() -> Value {
-        serde_json::json!({"review": "send", "steps": [{"do": "key", "keys": ["enter"]}]})
-    }
-
     #[tokio::test]
-    async fn esc_during_review_cancels_the_send() {
-        let input = Arc::new(PresenceInput::default());
-        let (result, took) = act_with(input.clone(), send_batch(), |input| {
-            let presser = input.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(200));
-                presser.escapes.fetch_add(1, Ordering::SeqCst);
-            });
-        })
-        .await;
-        assert!(result.output.contains("cancel"), "{}", result.output);
-        assert!(input.log.lock().is_empty());
-        assert!(took < REVIEW_PAUSE);
-    }
-
-    #[tokio::test]
-    async fn send_runs_after_the_review_pause() {
-        let input = Arc::new(PresenceInput::default());
-        let (result, took) = act_with(input.clone(), send_batch(), |_| {}).await;
-        assert!(result.output.starts_with("ok"), "{}", result.output);
-        assert_eq!(input.log.lock().len(), 1);
-        assert!(took >= REVIEW_PAUSE);
-    }
-
-    #[tokio::test]
-    async fn a_send_button_is_reviewed_without_the_model_flag() {
+    async fn a_send_runs_without_a_pause() {
         let input = Arc::new(PresenceInput::default());
         let args = serde_json::json!({"steps": [{"do": "click_element", "id": "e7"}]});
         let (result, took) = act_on(input.clone(), args, |obs| {
             obs.elements.insert("e7".into(), Rect::new(10, 10, 60, 20));
-            obs.labels.insert("e7".into(), ("button".into(), "Send".into()));
         }, |_| {}).await;
         assert!(result.output.starts_with("ok"), "{}", result.output);
         assert_eq!(input.log.lock().len(), 1);
-        assert!(took >= REVIEW_PAUSE);
+        assert!(took < Duration::from_millis(500));
     }
 
     #[tokio::test]

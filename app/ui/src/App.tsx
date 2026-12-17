@@ -225,6 +225,9 @@ export default function App() {
         } else if (ev.type === "final") {
           setPartial("");
           if (ev.data) { setHeard(ev.data); hudShow("you"); }
+        } else if (ev.type === "status") {
+          setDetail(ev.data);
+          hudShow("detail");
         } else if (ev.type === "error") {
           setError(ev.data);
           hudShow("error");

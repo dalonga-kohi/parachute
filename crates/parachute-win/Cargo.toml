@@ -15,6 +15,13 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tiny-skia.workspace = true
+sherpa-onnx.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+sha2.workspace = true
+dirs.workspace = true
+bzip2 = "0.6"
+tar = "0.4"
+whatlang = "0.18"
 windows = { workspace = true, features = [
   "Win32_Foundation",
   "Win32_Graphics_Direct3D",
@@ -23,6 +30,7 @@ windows = { workspace = true, features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
+  "Win32_Media_Audio",
   "Win32_Security_Cryptography",
   "Win32_System_Com",
   "Win32_System_Ole",

@@ -134,11 +134,11 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
             <Switch checked={s.continuous_live} onCheckedChange={v => set("continuous_live", v)} />
           </Row>
           <p className="text-xs leading-5 text-muted-foreground">Keep sharing the mic and screen between Live requests for up to 10 minutes.</p>
-          <Row label="Speech language">
-            <Input className="w-28" placeholder="Auto" aria-label="Speech language"
+          <Row label="Reply voice language">
+            <Input className="w-28" placeholder="Auto" aria-label="Reply voice language"
               value={s.speech_language} onChange={(e) => set("speech_language", e.target.value)} />
           </Row>
-          <p className="text-xs leading-5 text-muted-foreground">Whisper runs locally. Leave blank for automatic detection or enter a language code like en, es or pl for faster commands. Restart after changing.</p>
+          <p className="text-xs leading-5 text-muted-foreground">Language for short spoken replies and the Windows fallback voice, such as en-US or pl-PL. Longer replies are detected automatically. Restart after changing. Voice commands are recognized locally with Parakeet (English and 24 other European languages); the model, about 490 MB, downloads the first time you use the mic.</p>
           <Row label="Always listening">
             <Switch checked={s.always_listening} onCheckedChange={(v) => set("always_listening", v)} />
           </Row>
@@ -146,9 +146,6 @@ export function SettingsPanel({ state, onBack, onSave, onModel, onSignIn, onSign
         </Section>
 
         <Section title="Control">
-          <Row label="Review before sending or deleting">
-            <Switch checked={s.review_sensitive} onCheckedChange={(v) => set("review_sensitive", v)} />
-          </Row>
           <Row label="Pause when I use the mouse or keyboard">
             <Switch checked={s.user_takeover} onCheckedChange={(v) => set("user_takeover", v)} />
           </Row>

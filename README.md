@@ -4,6 +4,14 @@ A realtime computer-use agent for Windows. You sign in with your ChatGPT account
 
 For personal use.
 
+## Parachute 2.5
+
+- **Much more accurate voice commands.** Local recognition now uses NVIDIA [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) instead of Whisper Tiny. It runs on the CPU at about the same speed (roughly 0.1 s per second of speech) and adds punctuation. It covers English and 24 other European languages, including Polish, German, French, Spanish, Ukrainian and Russian, and detects the language on its own. Languages outside that set, such as Japanese, are no longer recognized locally; use Live voice for them.
+- **Natural reply voice.** Spoken replies use [Supertonic 3](https://huggingface.co/Supertone/supertonic-3), a local neural voice in 31 languages, including English and Polish. The first sentence starts after about 0.7 s and the rest is synthesized while it plays. Parachute detects the reply's language; short replies follow **Reply voice language**, then English. Replies in other languages, and replies before the voice has downloaded, use the Windows voice as before.
+- **Models on first use.** The first time you turn on the mic, Parachute downloads the recognition model (about 490 MB). The first spoken reply starts the voice download (about 130 MB) in the background. Both come from the official sherpa-onnx releases, are checked against a pinned SHA-256 before unpacking and are kept in `%LOCALAPPDATA%\Parachute\models`. The HUD shows the recognition download. Commands spoken before it is ready are ignored.
+- **No send countdown.** Steps that send, pay or delete run right away. The 3-second review and its setting are gone.
+- **Speech language** is now **Reply voice language**. It sets the language of short replies and picks the Windows fallback voice.
+
 ## Parachute 2.4
 
 - **Clicks, scrolling and app launches work again.** A batch that set `repeat` on anything but a key press was rejected with "repeat is only supported for key steps", so only key presses ran. `repeat` is now ignored where it does not apply (it still repeats key presses and scrolls, up to 32 times).
@@ -36,7 +44,7 @@ Open the command panel and select **Screen 1** to see displays, their resolution
 
 In Settings, save an OpenAI API key with access to `gpt-realtime-2.1`, enable **Use API key instead** and turn off **Always listening**. Open the command panel, select **Start live voice**, allow microphone access and wait for **Live · Listening**. The waveform tracks microphone volume from the same audio packets sent to Live. Local recognition has a separate listening indicator. Speak a short task. Speak again to interrupt or redirect it. **Stop live voice**, closing the panel or **Ctrl+Alt+Q** ends the session. Sessions last at most ten minutes. With Continuous Live voice enabled, Parachute waits for new speech or typed guidance after each task. Microphone and screen sharing remain active between turns and API charges continue. With this setting off, Live ends after one task.
 
-Live voice sends microphone audio, screenshots of the selected monitor and the enabled UI Automation context to OpenAI. API charges apply, including audio and image usage. Keep sensitive windows off the shared monitor. The local microphone button and push-to-talk shortcut use local Whisper recognition outside Live mode.
+Live voice sends microphone audio, screenshots of the selected monitor and the enabled UI Automation context to OpenAI. API charges apply, including audio and image usage. Keep sensitive windows off the shared monitor. The local microphone button and push-to-talk shortcut use local Parakeet recognition outside Live mode.
 
 One [Realtime WebSocket](https://developers.openai.com/api/docs/guides/realtime-conversations/) carries 50 ms audio packets, changed-screen previews at most once per second and tool calls. The agent sends a detailed control snapshot before the first decision and after actions requesting observation. Previews are individual JPEGs. A response already underway may only see them on the next turn. New speech interrupts pending work when detected. Input already sent to Windows cannot be undone. Live uses local speech synthesis for replies, and its realtime connection closes when the session ends.
 
@@ -50,15 +58,14 @@ Typed tasks and locally recognized speech use the Responses API through ChatGPT 
 - **Batched actions.** One model call can click, type and press keys in sequence. A key step can repeat up to 32 times, with cancellation checked between presses.
 - **One persistent WebSocket** to the Responses API, with incremental turns and mid-turn steering, so you can redirect the model while it works.
 - **Its own cursor.** The agent has a separate on-screen cursor. Your mouse is only borrowed for the instant of a real click, then put back.
-- **Local speech recognition** (Whisper Tiny) for voice commands. Replies can be spoken aloud.
+- **Local speech recognition** (Parakeet TDT 0.6B v3) for voice commands. Replies can be spoken aloud.
 
-The agent works on its own, with three ways for you to stay in charge:
+The agent works on its own and does not pause before sending, paying or deleting. Two ways keep you in charge:
 
-- **Review before sending, paying or deleting.** When a step would send a message, email or post, pay, or permanently delete something, Parachute waits 3 seconds and shows a countdown. Press **Esc** to cancel that step. The review starts when the model flags the step or when the button it clicks is named like Send, Post, Delete, Buy or Pay, so a missed flag doesn't skip it. If the target changes during the countdown, nothing runs.
 - **You come first.** Moving the mouse, clicking or typing outside Parachute pauses the agent. It resumes about a second after you stop and checks the screen again before acting. **Pointer tolerance** sets how far the mouse must move: Sensitive (5 px), Standard (10 px) or Controller, which ignores slow stick drift.
 - **Esc twice** within a second, or **Ctrl+Alt+Q**, stops the task and ends a voice session.
 
-These can be switched off in Settings → Control.
+Pausing for your input can be switched off in Settings → Control.
 
 **Simple commands run instantly.** “Scroll down”, “page up”, “open calculator”, “open downloads”, “next tab”, “go back”, “volume up” and similar commands run on your PC without a model request or a screenshot, and need no sign-in when typed. Spoken commands of two or more words run as soon as you pause, before Windows finishes the phrase. While a task runs, everything you say is guidance for it instead. Turn this off with **Run simple commands instantly**.
 
@@ -80,7 +87,6 @@ Click the parachute icon, then **Continue with ChatGPT**, and approve in your br
 | Ctrl+Alt+V (hold) | Push to talk |
 | Ctrl+Alt+Q | Stop everything |
 | Esc twice (within 1 s) | Stop the task and end the voice session |
-| Esc (during a send or delete countdown) | Cancel that step |
 | Esc | Close the panel (back to the HUD) |
 
 Drag the HUD's blob to move it; it remembers the spot. Drag the rail (or any empty part of the panel) to move Parachute anywhere on screen. It remembers the spot, and the panel opens toward whichever side has more room.
@@ -104,7 +110,7 @@ Type or say a task. While the agent works, anything you send is added as guidanc
 
 ## Build from source
 
-Requirements: Windows 10 or 11, Rust (stable, MSVC x64), Node 22 and CMake 3.24+. The first build fetches pinned whisper.cpp sources and a checksum-verified 32 MB model. See [speech licenses](crates/parachute-win/speech/LICENSE.txt).
+Requirements: Windows 10 or 11, Rust (stable, MSVC x64) and Node 22. The first build downloads the prebuilt static sherpa-onnx libraries, which use the static C runtime, so `.cargo/config.toml` builds the whole workspace with `+crt-static`. See [speech licenses](crates/parachute-win/speech/LICENSE.txt). `cargo test -p parachute-win -- --ignored` downloads the real models, checks a spoken command and plays a reply.
 
 ```powershell
 npm ci --prefix app

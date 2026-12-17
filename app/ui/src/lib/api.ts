@@ -29,7 +29,6 @@ export interface Settings {
   hotkey_stop: string;
   use_api_key: boolean;
   prefer_websocket: boolean;
-  review_sensitive: boolean;
   user_takeover: boolean;
   pointer_tolerance: "sensitive" | "standard" | "controller";
   local_commands: boolean;
@@ -86,6 +85,7 @@ export type VoiceEvent =
   | { type: "sound"; data: string }
   | { type: "final"; data: string }
   | { type: "speaking"; data: boolean }
+  | { type: "status"; data: string }
   | { type: "error"; data: string };
 
 /** "orb" and "hud" are the minimal HUD: the blob alone, and the blob with its prompt. */

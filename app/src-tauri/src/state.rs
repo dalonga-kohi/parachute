@@ -317,7 +317,7 @@ impl Core {
             let _ = core.app.emit("voice", &ev);
             if core.live.lock().is_some() { return; }
             if matches!(ev, VoiceEvent::Listening(true)) { core.prewarm(); }
-            // Whisper can revise words across snapshots. Only completed audio may act.
+            // Partial transcripts can change as more audio arrives. Only completed audio may act.
             if let VoiceEvent::Final(text) = ev {
                 if !core.is_ready() { return; }
                 // An open mic can hear Parachute's own spoken reply; push-to-talk is deliberate.

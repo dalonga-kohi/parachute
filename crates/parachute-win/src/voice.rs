@@ -1,6 +1,11 @@
-//! Offline Whisper input and Windows speech synthesis use independent workers.
+//! Offline Parakeet input and spoken replies (Supertonic, else Windows speech) use
+//! independent workers.
 mod audio;
+mod mic;
+mod model;
+mod natural;
 mod recognition;
+mod speaker;
 
 use parachute_core::platform::{Voice, VoiceSink};
 use parachute_core::types::VoiceEvent;
@@ -17,7 +22,7 @@ use windows::Media::SpeechSynthesis::{SpeechSynthesizer, VoiceInformation};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
 enum Cmd {
-    Speak(String),
+    Speak(String, u32),
     StopSpeaking,
 }
 
@@ -27,6 +32,8 @@ struct Shared {
     expressive: AtomicBool,
     speaking: AtomicBool,
     session: AtomicU32,
+    /// Bumped by every speak and stop, so a reply still being spoken can tell it is outdated.
+    reply: AtomicU32,
 }
 
 impl Shared {
@@ -53,10 +60,11 @@ impl WinVoice {
             expressive: AtomicBool::new(true),
             speaking: AtomicBool::new(false),
             session: AtomicU32::new(0),
+            reply: AtomicU32::new(0),
         });
         let (tx, rx) = channel();
         let worker_shared = shared.clone();
-        let mic = recognition::start(shared.clone(), language);
+        let mic = recognition::start(shared.clone());
         let lang = language.trim().to_string();
         std::thread::Builder::new()
             .name("parachute-voice".into())
@@ -71,8 +79,6 @@ impl Voice for WinVoice {
         *self.shared.sink.lock() = Some(sink);
     }
     fn start_listening(&self) -> Result<()> {
-        #[cfg(target_arch = "x86_64")]
-        if !recognition::supported() { anyhow::bail!("Local voice requires a CPU with AVX2, FMA, F16C and BMI2"); }
         if self.shared.listening.swap(true, Ordering::SeqCst) { return Ok(()); }
         let id = self.shared.session.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
         if self.mic.send(recognition::Control::Start(id)).is_err() {
@@ -97,12 +103,14 @@ impl Voice for WinVoice {
         if text.is_empty() {
             return Ok(());
         }
-        self.tx.send(Cmd::Speak(text.to_string())).map_err(|_| anyhow::anyhow!("voice thread stopped"))
+        let reply = self.shared.reply.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+        self.tx.send(Cmd::Speak(text.to_string(), reply)).map_err(|_| anyhow::anyhow!("voice thread stopped"))
     }
     fn set_expressive(&self, enabled: bool) {
         self.shared.expressive.store(enabled, Ordering::SeqCst);
     }
     fn stop_speaking(&self) {
+        self.shared.reply.fetch_add(1, Ordering::SeqCst);
         let _ = self.tx.send(Cmd::StopSpeaking);
     }
 }
@@ -203,15 +211,75 @@ fn speak(tts: &Tts, text: &str, shared: &Arc<Shared>) -> windows::core::Result<(
     Ok(())
 }
 
+/// Speak sentence by sentence, the first while the next is synthesized. Returns false when
+/// the output device cannot be opened.
+fn speak_natural(voice: &natural::Natural, text: &str, language: &str, reply: u32, shared: &Arc<Shared>) -> bool {
+    let current = || shared.reply.load(Ordering::SeqCst) == reply;
+    let Some(mut speaker) = speaker::Speaker::open(voice.rate) else { return false };
+    if !shared.speaking.swap(true, Ordering::SeqCst) {
+        shared.emit(VoiceEvent::Speaking(true));
+    }
+    for sentence in natural::sentences(text) {
+        if !current() {
+            break;
+        }
+        match voice.synthesize(sentence, language) {
+            Some(samples) => { speaker.play(&samples); }
+            None => tracing::warn!("natural voice failed on a sentence"),
+        }
+    }
+    while current() && !speaker.finished() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(speaker);
+    if current() && shared.speaking.swap(false, Ordering::SeqCst) {
+        shared.emit(VoiceEvent::Speaking(false));
+    }
+    true
+}
+
+/// Fetch the natural voice in the background; replies use Windows speech until it is ready.
+fn fetch_natural(fetching: &Arc<AtomicBool>) {
+    if fetching.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let fetching = fetching.clone();
+    std::thread::spawn(move || {
+        if let Err(e) = model::SUPERTONIC.fetch(|_| {}) {
+            tracing::warn!("natural voice download failed: {e:#}");
+        }
+        fetching.store(false, Ordering::SeqCst);
+    });
+}
+
 fn worker(rx: Receiver<Cmd>, shared: Arc<Shared>, lang: String) {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     }
     let mut tts: Option<Tts> = None;
+    let mut natural: Option<natural::Natural> = None;
+    let fetching = Arc::new(AtomicBool::new(false));
 
     while let Ok(cmd) = rx.recv() {
         match cmd {
-            Cmd::Speak(text) => {
+            Cmd::Speak(text, reply) => {
+                if shared.reply.load(Ordering::SeqCst) != reply {
+                    continue;
+                }
+                if natural.is_none() {
+                    natural = natural::Natural::load();
+                    if natural.is_none() {
+                        fetch_natural(&fetching);
+                    }
+                }
+                if let (Some(voice), Some(language)) = (&natural, natural::language(&text, &lang)) {
+                    if let Some(t) = &tts {
+                        let _ = t.player.Pause();
+                    }
+                    if speak_natural(voice, &text, language, reply, &shared) {
+                        continue;
+                    }
+                }
                 if tts.is_none() {
                     match make_tts(&lang, &shared) {
                         Ok(t) => tts = Some(t),
