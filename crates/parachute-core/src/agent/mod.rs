@@ -1138,16 +1138,18 @@ mod tests {
         }
     }
 
-    /// Records the screen sequence number each snapshot started at, in the window title.
+    /// Records, in the window title, the pixel readbacks done and the screen sequence number
+    /// when each snapshot started. A snapshot started before the readback overlapped settling.
     struct TaggingUi(Arc<ScriptedScreen>);
     impl UiAutomation for TaggingUi {
         fn snapshot(&self, _: &SnapshotOptions) -> Result<UiSnapshot> {
+            let reads = self.0.readbacks.load(Ordering::SeqCst);
             let seq = self.0.seq_now();
             std::thread::sleep(Duration::from_millis(15));
             Ok(UiSnapshot {
                 window: Some(WindowInfo {
                     hwnd: 1,
-                    title: format!("seq={seq}"),
+                    title: format!("reads={reads} seq={seq}"),
                     process: "test".into(),
                     rect: Rect::new(0, 0, 64, 48),
                     minimized: false,
@@ -1313,15 +1315,14 @@ mod tests {
     async fn settle_reads_pixels_once_and_elements_match_the_screenshot() {
         // An animation: a change every 10 ms for 120 ms, then still.
         let screen = ScriptedScreen::new(10, 120);
-        let (obs, took) = observe_with(screen.clone(), 60, 1500).await;
+        let (obs, _) = observe_with(screen.clone(), 60, 1500).await;
         let final_seq = screen.seq_now();
         assert_eq!(obs.seq, final_seq, "observed the settled frame");
         // Previously every intermediate frame was read back (~13 full-screen copies here).
         assert_eq!(screen.readbacks.load(Ordering::SeqCst), 1);
-        // The element list was taken after the last change, not while the UI was animating.
-        assert!(obs.text.contains(&format!("seq={final_seq}")), "{}", obs.text);
-        // Snapshot overlapped the quiet window: ~120 ms busy + 60 ms quiet, no extra 15 ms after.
-        assert!(took < Duration::from_millis(120 + 60 + 15 + 40), "{took:?}");
+        // The element list was taken after the last change, not while the UI was animating, and
+        // it started inside the quiet window (before the readback), not as an extra step after.
+        assert!(obs.text.contains(&format!("reads=0 seq={final_seq}")), "{}", obs.text);
     }
 
     #[tokio::test]
@@ -1338,8 +1339,10 @@ mod tests {
     #[tokio::test]
     async fn still_screen_settles_after_one_quiet_window() {
         let screen = ScriptedScreen::new(10, 0);
-        let (obs, took) = observe_with(screen.clone(), 60, 1500).await;
-        assert!(took < Duration::from_millis(60 + 40), "{took:?}");
+        let (obs, _) = observe_with(screen.clone(), 60, 1500).await;
+        // One quiet window is two waits: up to the snapshot start, then the rest. Counting them
+        // instead of timing them keeps the test independent of machine load.
+        assert_eq!(screen.waits.load(Ordering::SeqCst), 2);
         assert_eq!(screen.readbacks.load(Ordering::SeqCst), 1);
         assert!(obs.text.contains("seq=1"), "{}", obs.text);
     }
